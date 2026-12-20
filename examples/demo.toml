@@ -1,0 +1,16 @@
+# The demo bank: build it with ./gradlew :app:demoDatabase (or sql-gateway-mcp --create-demo bank-demo.db),
+# then point the url at the file. Every name, email and IBAN in it is invented.
+[connections.demo]
+url = "jdbc:sqlite:../app/build/demo/bank-demo.db"
+
+[[connections.demo.mask]]
+column = "customers.email"
+with = "hash"
+
+[[connections.demo.mask]]
+column = "*.iban"
+with = "keep-last-4"
+
+[[connections.demo.mask]]
+column = "customers.phone"
+with = "redact"

@@ -1,0 +1,123 @@
+{
+  "layers": [
+    {
+      "name": "domain",
+      "match": [
+        "domain/src/main"
+      ],
+      "may_depend_on": [],
+      "forbidden_imports": [
+        "java.sql",
+        "javax.sql",
+        "java.net",
+        "java.nio.file",
+        "io.modelcontextprotocol",
+        "net.sf.jsqlparser",
+        "com.zaxxer",
+        "org.postgresql",
+        "com.mysql",
+        "org.slf4j",
+        "kotlinx.serialization",
+        "com.fasterxml.jackson"
+      ]
+    },
+    {
+      "name": "application",
+      "match": [
+        "application/src/main"
+      ],
+      "may_depend_on": [
+        "domain"
+      ],
+      "forbidden_imports": [
+        "java.sql",
+        "javax.sql",
+        "java.net",
+        "java.nio.file",
+        "io.modelcontextprotocol",
+        "net.sf.jsqlparser",
+        "com.zaxxer",
+        "org.postgresql",
+        "com.mysql",
+        "kotlinx.serialization",
+        "com.fasterxml.jackson"
+      ]
+    },
+    {
+      "name": "adapter:sqlparser",
+      "match": [
+        "adapters/sqlparser/src/main"
+      ],
+      "may_depend_on": [
+        "application",
+        "domain"
+      ]
+    },
+    {
+      "name": "adapter:jdbc",
+      "match": [
+        "adapters/jdbc/src/main"
+      ],
+      "may_depend_on": [
+        "application",
+        "domain"
+      ]
+    },
+    {
+      "name": "adapter:secrets",
+      "match": [
+        "adapters/secrets/src/main"
+      ],
+      "may_depend_on": [
+        "application",
+        "domain"
+      ]
+    },
+    {
+      "name": "adapter:audit",
+      "match": [
+        "adapters/audit/src/main"
+      ],
+      "may_depend_on": [
+        "application",
+        "domain"
+      ]
+    },
+    {
+      "name": "adapter:mcp",
+      "match": [
+        "adapters/mcp/src/main"
+      ],
+      "may_depend_on": [
+        "application",
+        "domain"
+      ]
+    },
+    {
+      "name": "adapter",
+      "match": [
+        "adapters"
+      ],
+      "may_depend_on": [
+        "application",
+        "domain"
+      ]
+    },
+    {
+      "name": "app",
+      "match": [
+        "app/src/main"
+      ],
+      "may_depend_on": [
+        "*"
+      ]
+    }
+  ],
+  "exclude": [
+    "build-logic",
+    "architecture-tests",
+    "test",
+    "testFixtures",
+    "generated"
+  ]
+}

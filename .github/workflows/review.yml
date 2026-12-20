@@ -1,0 +1,22 @@
+# Automatic pull-request review: the hexagonal-check layer scan (hexagonal.json, mirroring architecture-tests) plus an AI review
+# of the diff (Groq free plan), in one comment updated on every push. AI findings are unverified suggestions and
+# never fail the build; the architecture rules are enforced by architecture-tests, so the scan is informational.
+# Documentation: https://github.com/dromero001/claude-code-skills/blob/v2.7.1/ci/pr-review/README.md
+# The AI part runs only when the repository secret GROQ_API_KEY exists.
+name: PR review
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: dromero001/claude-code-skills/.github/workflows/pr-review.yml@4344b85ca8db96b9ae8bf370ddd7b96d15f62c36 # v2.7.1
+    with:
+      hexagonal-config: hexagonal.json
+    secrets:
+      ai-api-key: ${{ secrets.GROQ_API_KEY }}

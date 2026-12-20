@@ -1,0 +1,13 @@
+# Overrides on top of detekt's default configuration (buildUponDefaultConfig = true).
+
+style:
+  ReturnCount:
+    # Use cases check their rules one after the other with early returns, which reads top to bottom like the rules.
+    max: 5
+    excludeGuardClauses: true
+
+complexity:
+  TooManyFunctions:
+    # A JDBC dialect, the gateway and the metadata reader each wrap one JDBC concept with many small, named steps;
+    # splitting them by count would scatter what belongs together.
+    allowedFunctionsPerClass: 15

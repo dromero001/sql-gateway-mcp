@@ -1,0 +1,96 @@
+name: Release
+
+# On a version tag (v1.0.0, ...): builds the runnable JAR and, on each operating system, the app image with its own
+# Java runtime; checks that each packaged server starts, answers MCP over stdio and passes its self-check; and attaches
+# them to the GitHub release of that tag. Run by hand (workflow_dispatch), it packages and checks without releasing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            launcher: app/build/jpackage/image/sql-gateway-mcp/bin/sql-gateway-mcp
+          - os: windows-latest
+            launcher: app/build/jpackage/image/sql-gateway-mcp/sql-gateway-mcp.exe
+          - os: macos-latest
+            launcher: app/build/jpackage/image/sql-gateway-mcp.app/Contents/MacOS/sql-gateway-mcp
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Check that the tag matches the version in gradle.properties
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(grep '^version=' gradle.properties | cut -d= -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in gradle.properties"
+            exit 1
+          fi
+
+      - name: Test and package
+        run: ./gradlew check :app:fatJar :app:jpackageZip
+
+      - name: Self-check the packaged application
+        shell: bash
+        run: '"${{ matrix.launcher }}" --self-check'
+
+      - name: Serve one MCP handshake over stdio from the packaged application
+        shell: bash
+        run: |
+          "${{ matrix.launcher }}" --create-demo "$RUNNER_TEMP/bank.db"
+          printf '[connections.demo]\nurl = "jdbc:sqlite:bank.db"\n' > "$RUNNER_TEMP/demo.toml"
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release","version":"1"}}}' \
+            | "${{ matrix.launcher }}" --config "$RUNNER_TEMP/demo.toml" > "$RUNNER_TEMP/answer.txt"
+          grep -q '"name":"sql-gateway-mcp"' "$RUNNER_TEMP/answer.txt"
+
+      - name: Self-check the runnable JAR
+        if: matrix.os == 'ubuntu-latest'
+        run: java -jar app/build/libs/sql-gateway-mcp-*-all.jar --self-check
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.os }}
+          path: |
+            app/build/distributions/*.zip
+            ${{ matrix.os == 'ubuntu-latest' && 'app/build/libs/sql-gateway-mcp-*-all.jar' || '' }}
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: packages
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: packages/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

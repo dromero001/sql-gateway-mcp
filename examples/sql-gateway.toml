@@ -1,0 +1,44 @@
+# SQL Gateway MCP: an example configuration with every option. Copy it to sql-gateway.toml and edit.
+# Passwords are never written here: each one is a reference to an environment variable (env:NAME).
+
+# Limits for every connection; each connection can override any of them.
+[defaults]
+timeout_seconds = 30         # a statement that runs longer is cancelled
+max_rows = 200               # rows returned per call; the result says when it was cut
+max_cell_chars = 1000        # longer values are cut and marked
+max_response_chars = 60000   # the whole answer, so it fits in a model's context
+
+# The audit log: one JSON line per call (who, what, when, row count; never the data).
+# Relative paths are taken from this file's folder. Default: sql-gateway-audit.jsonl next to this file.
+[audit]
+file = "sql-gateway-audit.jsonl"
+
+# JARs of extra JDBC drivers (Oracle, DB2, Snowflake…). Default: drivers/ next to this file.
+[drivers]
+folder = "drivers"
+
+# One table per connection; its name is what the tools use. Use a read-only database account.
+[connections.sales]
+url = "jdbc:postgresql://db.example.internal:5432/sales"
+user = "readonly_ai"
+password = "env:SALES_DB_PASSWORD"
+max_rows = 500
+properties = { sslmode = "require" }    # extra driver properties; they cannot switch off the read-only ones
+
+# Masking rules: [schema.]table.column, any part may be *. Masks: redact, hash, keep-last-N.
+[[connections.sales.mask]]
+column = "customers.email"
+with = "hash"
+
+[[connections.sales.mask]]
+column = "*.iban"
+with = "keep-last-4"
+
+[connections.warehouse]
+url = "jdbc:mysql://warehouse.example.internal:3306/analytics"
+user = "readonly_ai"
+password = "env:WAREHOUSE_DB_PASSWORD"
+timeout_seconds = 60
+
+[connections.local]
+url = "jdbc:sqlite:data/local.db"       # relative to this file's folder
