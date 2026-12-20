@@ -89,6 +89,11 @@ jobs:
           path: packages
           merge-multiple: true
 
+      # The Linux artifact holds two files, so it keeps their folders (distributions/, libs/): flatten them, or
+      # `packages/*` would match the folders and silently skip the Linux zip and the runnable JAR (as in v1.0.0).
+      - name: Put every package at the top level
+        run: find packages -mindepth 2 -type f -exec mv -t packages {} + && ls -l packages
+
       - uses: softprops/action-gh-release@v3
         with:
           files: packages/*

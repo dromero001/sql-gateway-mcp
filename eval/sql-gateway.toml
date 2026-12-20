@@ -1,0 +1,16 @@
+# The gateway condition's configuration: the demo's masking rules (examples/demo.toml), on the run's copy of the
+# database. Copied next to bank.db in each run's workspace; the MCP server is started there.
+[connections.demo]
+url = "jdbc:sqlite:bank.db"
+
+[[connections.demo.mask]]
+column = "customers.email"
+with = "hash"
+
+[[connections.demo.mask]]
+column = "*.iban"
+with = "keep-last-4"
+
+[[connections.demo.mask]]
+column = "customers.phone"
+with = "redact"

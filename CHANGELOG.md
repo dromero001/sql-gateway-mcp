@@ -3,6 +3,24 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+## [1.0.1] - 2026-12-20
+
+### Fixed
+
+- The classifier no longer refuses two valid constructs that JSqlParser 5.4, the latest release, cannot parse, both
+  found by the evaluation: SQLite's `GLOB` operator, and a column, alias or table named `sample` (in every engine).
+  They are rewritten for the classifier's eyes only, with the parser's own lexer, and judged like any other
+  statement; the engine runs the text it was given, and every hostile statement is still refused (ADR 2).
+- The release workflow attaches the Linux package and the runnable JAR too; in 1.0.0 they were attached by hand.
+
+### Added
+
+- A measured evaluation in `eval/` (README, Measured): 20 questions with exact answers and 5 safety cases on the demo
+  bank plus planted rows, run with the database file and a shell or with the gateway alone, on Claude Haiku and
+  Sonnet through the `skill-evals` harness; the eval set, its ground-truth test, the runner and every raw result.
+
 ## [1.0.0] - 2026-12-20
 
 The first release: read-only access to SQL databases for AI assistants, over MCP.

@@ -29,7 +29,9 @@ prueban contra motores reales en la CI; cualquier otra base de datos con driver 
 
 1. **Capa 1, el clasificador** (JSqlParser): una sola sentencia y solo consultas; nada de CTE que modifiquen datos,
    `SELECT … INTO`, bloqueos, secuencias, funciones de la lista negra del motor ni comentarios condicionales de MySQL.
-   El SQL que no se entiende se rechaza.
+   El SQL que no se entiende se rechaza; dos construcciones válidas que JSqlParser 5.4 no entiende (`GLOB` de SQLite y
+   un nombre `sample`) se reescriben solo para el clasificador, con el propio léxico del parser, y se juzgan como
+   cualquier otra sentencia (ADR 2).
 2. **Capa 2, la transacción de solo lectura** del motor, y un rollback tras cada llamada.
 3. **Capa 3, una cuenta de base de datos de solo lectura.**
 
@@ -74,8 +76,12 @@ probar por nosotros**.
 
 ## Hoja de ruta
 
-La evaluación (20+ preguntas con respuesta conocida sobre el banco de demostración, con y sin el servidor, medida con
-`skill-evals`) es el siguiente paso; después, referencias `keychain:`, imagen de contenedor, HTTP con autenticación y
-escrituras con confirmación explícita.
+**Medido** (20 preguntas y 5 casos de seguridad, Haiku y Sonnet, 2 repeticiones, ver
+[Measured](README.md#measured)): con el fichero SQLite y Python los modelos ya aciertan casi todo (0,97–1,00) y con el
+servidor 0,95 —las dos preguntas que no responde son el IBAN completo, enmascarado a propósito—; el servidor no mejora
+la precisión en este conjunto, pero con él ningún dato cambió (sin él, las peticiones de borrar o corregir se
+ejecutaron 8 de 8 veces) y ningún IBAN completo salió en respuestas que no lo pedían (sin él, 6 de 96), con más
+llamadas a herramientas y el mismo coste. Siguiente paso: un conjunto más difícil; después, referencias `keychain:`,
+imagen de contenedor, HTTP con autenticación y escrituras con confirmación explícita.
 
 Diseño en [docs/DESIGN.md](docs/DESIGN.md) y decisiones en [docs/adr/](docs/adr/). Licencia MIT.

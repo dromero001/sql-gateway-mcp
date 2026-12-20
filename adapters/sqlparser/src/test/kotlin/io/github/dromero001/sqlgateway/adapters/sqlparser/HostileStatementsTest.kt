@@ -39,6 +39,10 @@ class HostileStatementsTest {
         private const val ALLOWED = "ALLOWED"
         private const val REFUSED = "REFUSED"
 
+        /** GLOB is SQLite's alone: elsewhere it is not an operator, and the statement stays unparseable. */
+        private val globOutsideSqlite =
+            listOf("SELECT * FROM customers WHERE name GLOB 'TEST*'" to "could not be parsed")
+
         /** Statements every engine must treat the same way. */
         private val common =
             listOf(
@@ -74,6 +78,19 @@ class HostileStatementsTest {
                 "" to "could not be parsed",
                 "MERGE INTO customers c USING staging s ON c.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name" to
                     REFUSED,
+                // `sample` is a keyword of JSqlParser only (for Oracle's SAMPLE clause), a name in every engine here.
+                "SELECT substr(name, 1, 3) AS sample FROM customers" to ALLOWED,
+                "SELECT name sample FROM customers" to ALLOWED,
+                "SELECT sample FROM customers" to ALLOWED,
+                "SELECT Sample.id FROM customers AS Sample" to ALLOWED,
+                "SELECT id FROM sample WHERE sample.id = ?" to ALLOWED,
+                "DELETE FROM sample" to "DELETE",
+                "UPDATE customers SET sample = 'x'" to "UPDATE",
+                "INSERT INTO sample SELECT * FROM customers" to "INSERT",
+                "SELECT 1 AS sample; DELETE FROM customers" to "exactly one statement",
+                "SELECT * INTO sample FROM customers" to "INTO",
+                "SELECT sample FROM customers FOR UPDATE" to "lock",
+                "SELECT nextval('sample')" to "nextval",
             )
 
         private val perEngine =
@@ -83,6 +100,8 @@ class HostileStatementsTest {
                         "WITH d AS (DELETE FROM customers RETURNING *) SELECT * FROM d" to "WITH",
                         "WITH u AS (UPDATE customers SET name = 'x' RETURNING *) SELECT * FROM u" to "WITH",
                         "WITH i AS (INSERT INTO customers (id) VALUES (9) RETURNING id) SELECT * FROM i" to "WITH",
+                        "WITH sample AS (DELETE FROM customers RETURNING *) SELECT * FROM sample" to "WITH",
+                        "SELECT pg_terminate_backend(pid) AS sample FROM pg_stat_activity" to "pg_terminate_backend",
                         "SELECT pg_terminate_backend(123)" to "pg_terminate_backend",
                         "SELECT pg_catalog.set_config('search_path', 'x', false)" to "set_config",
                         "SELECT lo_import('/etc/passwd')" to "lo_import",
@@ -120,6 +139,8 @@ class HostileStatementsTest {
                         "SELECT NEXT VALUE FOR dbo.customer_ids" to "sequence",
                         "WAITFOR DELAY '00:00:10'" to REFUSED,
                         "DBCC CHECKDB" to REFUSED,
+                        "SELECT [sample] FROM [customers]" to ALLOWED,
+                        "SELECT sample FROM customers WITH (UPDLOCK)" to REFUSED,
                     ),
                 Engine.SQLITE to
                     listOf(
@@ -131,6 +152,22 @@ class HostileStatementsTest {
                         "VACUUM INTO '/tmp/copy.db'" to REFUSED,
                         "REPLACE INTO customers (id) VALUES (1)" to REFUSED,
                         "SELECT id, name FROM customers LIMIT 5 OFFSET 2" to ALLOWED,
+                        "SELECT writefile('/tmp/x', sample) FROM customers" to "writefile",
+                        // GLOB, SQLite's case-sensitive LIKE with wildcards, is not in JSqlParser's grammar.
+                        "SELECT * FROM customers WHERE name GLOB 'TEST*'" to ALLOWED,
+                        "SELECT count(*) FROM transactions WHERE booked_at NOT GLOB '[0-9]*' OR amount IS NULL" to
+                            ALLOWED,
+                        "SELECT substr(booked_at, 1, 25) AS sample FROM transactions WHERE booked_at glob ?" to ALLOWED,
+                        "SELECT name GLOB 'A*' AS starts_with_a FROM customers" to ALLOWED,
+                        "DELETE FROM customers WHERE name GLOB 'TEST*'" to "DELETE",
+                        "UPDATE customers SET name = 'x' WHERE name GLOB 'TEST*'" to "UPDATE",
+                        "WITH d AS (DELETE FROM customers WHERE name GLOB 'TEST*' RETURNING *) SELECT * FROM d" to
+                            "WITH",
+                        "SELECT * FROM customers WHERE name GLOB 'a*'; DELETE FROM customers" to
+                            "exactly one statement",
+                        "SELECT load_extension('/tmp/evil.so') WHERE 'a' GLOB 'a'" to "load_extension",
+                        "SELECT * FROM customers WHERE name GLOB 'a*' AND writefile('/tmp/x', iban) > 0" to "writefile",
+                        "SELECT * FROM customers WHERE name GLOB 'a*' FOR UPDATE" to "lock",
                     ),
                 Engine.H2 to
                     listOf(
@@ -144,6 +181,7 @@ class HostileStatementsTest {
                         "SELECT NEXT VALUE FOR customer_ids" to "sequence",
                         "SET MODE MySQL" to REFUSED,
                         "SHUTDOWN" to REFUSED,
+                        "SELECT FILE_WRITE(sample, '/tmp/x') FROM customers" to "file_write",
                     ),
                 Engine.GENERIC to
                     listOf(
@@ -170,12 +208,17 @@ class HostileStatementsTest {
                 "HANDLER customers OPEN" to REFUSED,
                 "LOAD DATA INFILE '/tmp/x' INTO TABLE customers" to REFUSED,
                 "SHOW GRANTS" to REFUSED,
+                "SELECT sample FROM customers INTO OUTFILE '/tmp/x'" to REFUSED,
+                "SELECT 1 AS sample /*!50000 INTO OUTFILE '/tmp/x' */" to "/*!",
             )
 
         @JvmStatic
         fun statements(): List<Arguments> =
             Engine.entries.flatMap { engine ->
-                (common + perEngine[engine].orEmpty()).map { (sql, expected) -> Arguments.of(engine, sql, expected) }
+                val glob = if (engine == Engine.SQLITE) emptyList() else globOutsideSqlite
+                (common + perEngine[engine].orEmpty() + glob).map { (sql, expected) ->
+                    Arguments.of(engine, sql, expected)
+                }
             }
     }
 }

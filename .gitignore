@@ -8,3 +8,4 @@ local.properties
 /sql-gateway.toml
 /audit/
 *.db
+__pycache__/

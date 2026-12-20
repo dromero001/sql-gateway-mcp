@@ -112,6 +112,45 @@ class JSqlParserClassifierTest {
     }
 
     @Test
+    fun `a name the parser takes for a keyword is reported as the name it is, in its own case`() {
+        val facts = facts("SELECT Sample, sample.id AS sample FROM sample")
+        facts.columns shouldBe setOf(ColumnRef(null, "Sample"), ColumnRef("sample", "id"))
+        facts.tables shouldBe listOf(TableRef(null, "sample"))
+        facts.aliases shouldBe setOf("sample")
+    }
+
+    @Test
+    fun `the keyword-named name is only read as one outside strings, comments and quoted names`() {
+        val facts = facts("""SELECT 'sample' AS sample, "sample" FROM customers -- sample""")
+        facts.outputs shouldBe listOf(OutputItem.Expression(emptySet()), OutputItem.Column(ColumnRef(null, "sample")))
+        facts.aliases shouldBe setOf("sample")
+    }
+
+    @Test
+    fun `a keyword-named name glued to a quoted one stays unparseable, never read as one longer name`() {
+        // PostgreSQL reads this as the column sample with the alias x; quoting sample alone would glue the two.
+        classifier
+            .classify("""SELECT sample"x" FROM customers""", Engine.POSTGRESQL)
+            .shouldBeInstanceOf<Classification.Unparseable>()
+    }
+
+    @Test
+    fun `SQLite's GLOB is read as the operator it is, with the columns on both sides`() {
+        val facts = facts("SELECT id FROM customers WHERE name NOT GLOB upper(email) OR name GLOB ?", Engine.SQLITE)
+        facts.kind shouldBe StatementKind.Query
+        facts.columns shouldBe setOf(ColumnRef(null, "id"), ColumnRef(null, "name"), ColumnRef(null, "email"))
+        facts.functions shouldBe setOf("upper")
+    }
+
+    @Test
+    fun `GLOB is only read as the operator outside strings and quoted names`() {
+        val facts = facts("""SELECT 'GLOB' AS "glob" FROM customers WHERE name GLOB 'a*'""", Engine.SQLITE)
+        facts.outputs shouldBe listOf(OutputItem.Expression(emptySet()))
+        facts.aliases shouldBe setOf("glob")
+        facts.columns shouldBe setOf(ColumnRef(null, "name"))
+    }
+
+    @Test
     fun `a parse error is reported in one short line, without echoing the statement`() {
         val reason =
             classifier

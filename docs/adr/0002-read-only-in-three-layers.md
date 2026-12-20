@@ -50,3 +50,24 @@ read-only flag from inside the gateway's transaction:
 The start-up check of layer 3 runs in the background when the server starts and writes its warnings to standard
 error (the client's log); `list_connections` and `--check-config` run it again live, so they always show the current
 state.
+
+## Note, 2026-12-20: valid SQL the parser cannot read (1.0.1)
+
+The evaluation (README, *Measured*) found two valid read-only constructs that JSqlParser 5.4, the latest release on
+Maven Central, cannot parse, so layer 1 refused them: SQLite's `GLOB` operator, and a name called `sample`, which
+JSqlParser reserves for Oracle's SAMPLE clause and no engine here does. No parser option covers either.
+
+Passing them through is not an option, so layer 1 bridges them (`ParserGaps`), under these rules:
+
+- Only text that does not parse is bridged; whatever parses is classified exactly as before.
+- The gaps are found with the parser's own lexer, so strings, comments and quoted names are never touched; a `sample`
+  token is quoted in its own case, and in SQLite only a bare `GLOB` token is read as `LIKE`, the same binary operator
+  shape with the same operands. A name `glob` read as `LIKE` leaves the statement unparseable.
+- The rewrite is used only when lexing it again gives the same tokens with just the bridged ones changed; otherwise
+  the statement stays unparseable and refused (a test glues `sample` to a quoted alias to prove it).
+- The rewritten text is classified and judged by the whole policy; the engine runs the text it was given.
+
+The statement table accepts both constructs and keeps refusing every hostile statement, with variants built on them:
+`GLOB` in a data-modifying CTE, after a deny-listed function, with a second statement or a locking clause; `sample`
+as a CTE name that deletes, as a table written to, as an alias of `pg_terminate_backend`. When a JSqlParser release
+parses a construct, its bridge is no longer reached and can go.

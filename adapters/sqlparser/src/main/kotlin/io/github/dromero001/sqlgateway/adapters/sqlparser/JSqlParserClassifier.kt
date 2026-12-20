@@ -35,11 +35,11 @@ class JSqlParserClassifier : SqlClassifier {
     ): Classification {
         val statements =
             try {
-                CCJSqlParserUtil.parseStatements(sql) { parser ->
-                    parser.withSquareBracketQuotation(engine == Engine.SQLSERVER).withTimeOut(PARSE_TIMEOUT_MS)
-                }
+                parse(sql, engine)
             } catch (exception: JSQLParserException) {
-                return Classification.Unparseable(shortReason(exception))
+                // Only text that does not parse is bridged (ParserGaps); what it gives is judged like any other.
+                ParserGaps.bridge(sql, engine)?.let { parseOrNull(it, engine) }
+                    ?: return Classification.Unparseable(shortReason(exception))
             }
         if (statements.isNullOrEmpty()) return Classification.Unparseable("no statement found")
         val comments = Comments.scan(sql, mysqlFamily = engine in mysqlComments)
@@ -55,6 +55,24 @@ class JSqlParserClassifier : SqlClassifier {
             facts.copy(conditionalComment = comments.conditional, ambiguousComment = comments.ambiguousDashes),
         )
     }
+
+    private fun parse(
+        sql: String,
+        engine: Engine,
+    ): List<Statement>? =
+        CCJSqlParserUtil.parseStatements(sql) { parser ->
+            parser.withSquareBracketQuotation(engine == Engine.SQLSERVER).withTimeOut(PARSE_TIMEOUT_MS)
+        }
+
+    private fun parseOrNull(
+        sql: String,
+        engine: Engine,
+    ): List<Statement>? =
+        try {
+            parse(sql, engine)
+        } catch (_: JSQLParserException) {
+            null
+        }
 
     private fun kindOf(statement: Statement): StatementKind? =
         when {
