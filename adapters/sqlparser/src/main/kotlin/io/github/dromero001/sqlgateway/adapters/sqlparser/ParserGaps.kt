@@ -30,12 +30,12 @@ internal object ParserGaps {
         sql: String,
         engine: Engine,
     ): String? {
-        val tokens = tokens(sql, engine) ?: return null
+        val tokens = tokens(sql) ?: return null
         val replacements = tokens.mapNotNull { token -> replacementOf(token, engine)?.let { token to it } }.toMap()
         if (replacements.isEmpty()) return null
         val rewritten = rewrite(sql, replacements) ?: return null
         val expected = tokens.map { replacements[it] ?: Lexeme(it.kind, it.image) }
-        return rewritten.takeIf { tokens(it, engine)?.map { token -> Lexeme(token.kind, token.image) } == expected }
+        return rewritten.takeIf { tokens(it)?.map { token -> Lexeme(token.kind, token.image) } == expected }
     }
 
     private data class Lexeme(
@@ -76,12 +76,9 @@ internal object ParserGaps {
         return text.append(sql, copied, sql.length).toString()
     }
 
-    private fun tokens(
-        sql: String,
-        engine: Engine,
-    ): List<Token>? =
+    private fun tokens(sql: String): List<Token>? =
         try {
-            val parser = CCJSqlParserUtil.newParser(sql).withSquareBracketQuotation(engine == Engine.SQLSERVER)
+            val parser = CCJSqlParserUtil.newParser(sql).withSquareBracketQuotation(false)
             generateSequence { parser.nextToken }.takeWhile { it.kind != EOF }.toList()
         } catch (_: TokenMgrException) {
             null

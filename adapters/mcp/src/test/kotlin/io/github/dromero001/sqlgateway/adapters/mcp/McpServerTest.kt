@@ -319,4 +319,17 @@ class McpServerTest {
     private companion object {
         const val PIPE_SIZE = 1 shl 20
     }
+
+    @Test
+    fun `a call with invalid arguments is audited too`() {
+        client.initialize()
+
+        client.call("run_query", """{"connection":"sales","sql":"SELECT 1","parameters":[{"a":1}]}""")
+
+        val record = audit.records.single()
+        record.tool shouldBe "run_query"
+        record.connection shouldBe "sales"
+        record.statement shouldBe "SELECT 1"
+        record.detail shouldBe "InvalidRequest"
+    }
 }

@@ -5,7 +5,9 @@ import io.github.dromero001.sqlgateway.application.port.Clock
 import io.github.dromero001.sqlgateway.application.port.DatabaseCatalog
 import io.github.dromero001.sqlgateway.application.port.QueryExecutor
 import io.github.dromero001.sqlgateway.application.port.SqlClassifier
+import io.github.dromero001.sqlgateway.domain.GatewayError
 import io.github.dromero001.sqlgateway.domain.Masker
+import io.github.dromero001.sqlgateway.domain.Outcome
 
 /** The seven tools' use cases, wired to the same ports. */
 data class UseCases(
@@ -16,7 +18,14 @@ data class UseCases(
     val sampleRows: SampleRows,
     val runQuery: RunQuery,
     val explainQuery: ExplainQuery,
+    private val auditor: Auditor,
 ) {
+    /** Records a call that never reached its use case, because its arguments were not valid. */
+    fun rejected(
+        call: Call,
+        error: GatewayError,
+    ): Outcome<Nothing> = auditor.record(call, Outcome.Failure(error))
+
     companion object {
         fun create(
             directory: ConnectionDirectory,
@@ -37,6 +46,7 @@ data class UseCases(
                 sampleRows = SampleRows(directory, catalog, runner, executor, auditor),
                 runQuery = RunQuery(directory, runner, executor, auditor),
                 explainQuery = ExplainQuery(directory, runner, executor, auditor),
+                auditor = auditor,
             )
         }
     }

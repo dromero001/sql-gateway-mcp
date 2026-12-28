@@ -1,5 +1,6 @@
 package io.github.dromero001.sqlgateway.adapters.jdbc
 
+import io.github.dromero001.sqlgateway.domain.BindValue
 import io.github.dromero001.sqlgateway.domain.Engine
 import org.testcontainers.mariadb.MariaDBContainer
 import org.testcontainers.mssqlserver.MSSQLServerContainer
@@ -23,8 +24,22 @@ class H2TestDatabase : TestDatabase() {
     override val admin = Account("sa", "admin-test-only")
     override val reader = Account("reader", "reader-test-only")
     override val schema = "PUBLIC"
-    override val setup = listOf("CREATE USER IF NOT EXISTS reader PASSWORD 'reader-test-only'")
-    override val grants = listOf("GRANT SELECT ON customers, accounts, customer_names TO reader")
+    override val indirectWriters = listOf(Account("role_writer", "reader-test-only"))
+    override val setup =
+        listOf(
+            "CREATE USER IF NOT EXISTS reader PASSWORD 'reader-test-only'",
+            "CREATE USER IF NOT EXISTS role_writer PASSWORD 'reader-test-only'",
+            "CREATE ROLE IF NOT EXISTS tellers",
+            "CREATE ROLE IF NOT EXISTS staff",
+            "GRANT tellers TO staff",
+            "GRANT staff TO role_writer",
+        )
+    override val grants =
+        listOf(
+            "GRANT SELECT ON customers, accounts, customer_names TO reader",
+            "GRANT SELECT ON customers TO role_writer",
+            "GRANT INSERT ON accounts TO tellers",
+        )
     override val hostileStatements =
         super.hostileStatements +
             listOf(
@@ -44,6 +59,7 @@ class SqliteTestDatabase : TestDatabase() {
     override val admin = Account(null, null)
     override val reader: Account? = null
     override val schema: String? = null
+    override val valueProbes = listOf(Triple("SELECT x'00ff'", emptyList<BindValue>(), "0x00ff"))
     override val readOnlyProbe = "SELECT query_only FROM pragma_query_only" to "1"
     override val hostileStatements =
         super.hostileStatements +
@@ -61,9 +77,39 @@ class PostgresTestDatabase : TestDatabase() {
     override val reader = Account("reader", "reader-test-only")
     override val schema = "public"
     override val slowQuery = "SELECT pg_sleep(30)"
+    override val valueProbes =
+        listOf(
+            Triple("SELECT CAST('1010' AS bit(4))", emptyList(), "1010"),
+            Triple("SELECT true", emptyList(), "true"),
+            Triple("SELECT id FROM odd_types WHERE day = ?", listOf(BindValue.Text("2026-12-28")), "1"),
+            Triple("SELECT id FROM odd_types WHERE id = ?", listOf(BindValue.Text("1")), "1"),
+            Triple("SELECT name FROM customers WHERE name = ?", listOf(BindValue.Text("Marta Gil")), "Marta Gil"),
+        )
+    override val extras =
+        super.extras +
+            listOf("CREATE TABLE odd_types (id INT, day DATE)", "INSERT INTO odd_types VALUES (1, '2026-12-28')")
     override val readOnlyProbe = "SELECT current_setting('transaction_read_only')" to "on"
-    override val setup = listOf("CREATE ROLE reader LOGIN PASSWORD 'reader-test-only'")
-    override val grants = listOf("GRANT SELECT ON customers, accounts, customer_names TO reader")
+    override val indirectWriters =
+        listOf("role_writer", "column_writer", "all_writer", "noinherit_writer").map { Account(it, "reader-test-only") }
+    override val setup =
+        listOf("reader", "role_writer", "column_writer", "all_writer").map {
+            "CREATE ROLE $it LOGIN PASSWORD 'reader-test-only'"
+        } +
+            listOf(
+                "CREATE ROLE noinherit_writer LOGIN NOINHERIT PASSWORD 'reader-test-only'",
+                "CREATE ROLE tellers",
+                "CREATE ROLE staff",
+                "GRANT tellers TO staff",
+                "GRANT staff TO role_writer",
+                "GRANT staff TO noinherit_writer",
+                "GRANT pg_write_all_data TO all_writer",
+            )
+    override val grants =
+        listOf(
+            "GRANT SELECT ON customers, accounts, customer_names TO reader",
+            "GRANT INSERT ON accounts TO tellers",
+            "GRANT UPDATE (name) ON customers TO column_writer",
+        )
     override val cleanup = super.cleanup + "DROP SEQUENCE IF EXISTS intruder_seq"
     override val hostileStatements =
         super.hostileStatements +
@@ -84,11 +130,33 @@ abstract class MysqlFamilyTestDatabase(
     override val reader = Account("reader", "reader-test-only")
     override val schema = "test"
     override val slowQuery = "SELECT SLEEP(30)"
+    override val valueProbes =
+        listOf(
+            Triple("SELECT stars FROM odd_types", emptyList<BindValue>(), "5"),
+            Triple("SELECT bits FROM odd_types", emptyList(), "515"),
+            Triple("SELECT flag FROM odd_types", emptyList(), "true"),
+        )
+    override val extras =
+        super.extras +
+            listOf(
+                "CREATE TABLE odd_types (stars TINYINT(1), bits BIT(10), flag BIT(1))",
+                "INSERT INTO odd_types VALUES (5, 515, 1)",
+            )
+    override val indirectWriters = listOf("role_writer", "column_writer").map { Account(it, "reader-test-only") }
     override val setup =
         listOf(
             "CREATE USER IF NOT EXISTS 'reader'@'%' IDENTIFIED BY 'reader-test-only'",
             "GRANT SELECT ON test.* TO 'reader'@'%'",
+            "CREATE USER 'role_writer'@'%' IDENTIFIED BY 'reader-test-only'",
+            "CREATE USER 'column_writer'@'%' IDENTIFIED BY 'reader-test-only'",
+            "GRANT SELECT ON test.* TO 'role_writer'@'%'",
+            "CREATE ROLE tellers",
+            "CREATE ROLE staff",
+            "GRANT INSERT ON test.* TO tellers",
+            "GRANT tellers TO staff",
+            "GRANT staff TO 'role_writer'@'%'",
         )
+    override val grants = listOf("GRANT INSERT (id, name) ON test.customers TO 'column_writer'@'%'")
     override val hostileStatements =
         super.hostileStatements +
             listOf(
@@ -137,7 +205,18 @@ class SqlServerTestDatabase : TestDatabase() {
             "CREATE LOGIN reader WITH PASSWORD = 'Gateway_Test_0nly!'",
             "CREATE USER reader FOR LOGIN reader",
             "ALTER ROLE db_datareader ADD MEMBER reader",
+            "CREATE LOGIN role_writer WITH PASSWORD = 'Gateway_Test_0nly!'",
+            "CREATE USER role_writer FOR LOGIN role_writer",
+            "CREATE LOGIN column_writer WITH PASSWORD = 'Gateway_Test_0nly!'",
+            "CREATE USER column_writer FOR LOGIN column_writer",
+            "CREATE ROLE tellers",
+            "CREATE ROLE staff",
+            "ALTER ROLE tellers ADD MEMBER staff",
+            "ALTER ROLE staff ADD MEMBER role_writer",
         )
+    override val indirectWriters = listOf("role_writer", "column_writer").map { Account(it, "Gateway_Test_0nly!") }
+    override val grants =
+        listOf("GRANT INSERT ON accounts TO tellers", "GRANT UPDATE ON customers (name) TO column_writer")
     override val hostileStatements =
         super.hostileStatements +
             listOf(

@@ -144,4 +144,13 @@ class CliTest {
         Files.size(target) shouldBeGreaterThan 0L
         output() shouldContain target.toString()
     }
+
+    @Test
+    fun `--create-demo never overwrites a file`() {
+        val target = Files.writeString(folder.resolve("mine.db"), "precious")
+
+        run("--create-demo", target.toString()) shouldBe 1
+
+        Files.readString(target) shouldBe "precious"
+    }
 }

@@ -1,9 +1,18 @@
 package io.github.dromero001.sqlgateway.adapters.jdbc
 
+import io.github.dromero001.sqlgateway.adapters.sqlparser.JSqlParserClassifier
+import io.github.dromero001.sqlgateway.application.port.QueryRequest
 import io.github.dromero001.sqlgateway.domain.ConnectionName
+import io.github.dromero001.sqlgateway.domain.Engine
+import io.github.dromero001.sqlgateway.domain.Limits
+import io.github.dromero001.sqlgateway.domain.Masker
 import io.github.dromero001.sqlgateway.domain.Outcome
+import io.github.dromero001.sqlgateway.domain.QueryPolicy
+import io.github.dromero001.sqlgateway.domain.ResultTableBuilder
+import io.github.dromero001.sqlgateway.domain.Verdict
 import io.github.dromero001.sqlgateway.domain.WriteAccess
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -103,4 +112,34 @@ class SqlServerContractTest : JdbcContractTest() {
 @EnabledIfSystemProperty(named = "sqlgateway.engines", matches = ".*sqlserver.*")
 class SqlServerDefenceTest : DefenceTest() {
     override val db by lazy { SqlServerTestDatabase() }
+
+    /**
+     * Why layer 1 weighs so much here: a statement that carries its own COMMIT leaves nothing for the rollback to undo.
+     * The first half shows that the danger is real, the second that the classifier stops it.
+     */
+    @Test
+    fun `a write that commits itself escapes the rollback, so the classifier must refuse it`() {
+        val sql = "SELECT 1 DELETE FROM accounts COMMIT"
+        val before = db.checksum()
+        val limits = Limits(timeoutSeconds = 10, maxRows = 10, maxCellChars = 100, maxResponseChars = 10_000)
+        val name = (ConnectionName.parse("test") as Outcome.Success).value
+
+        val outcome =
+            db.gateway().query(
+                name,
+                QueryRequest(sql, emptyList(), limits) { columns, _ ->
+                    ResultTableBuilder(columns, columns.map { null }, Masker(ByteArray(32)), limits)
+                },
+            )
+        println("SQLSERVER | $sql -> $outcome")
+        try {
+            db.checksum() shouldNotBe before
+        } finally {
+            db.reset()
+        }
+
+        QueryPolicy
+            .judge(JSqlParserClassifier().classify(sql, Engine.SQLSERVER), Engine.SQLSERVER)
+            .shouldBeInstanceOf<Verdict.Refused>()
+    }
 }

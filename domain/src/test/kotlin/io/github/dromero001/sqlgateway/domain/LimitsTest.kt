@@ -30,4 +30,10 @@ class LimitsTest {
             .of(timeoutSeconds = 1, maxRows = 1, maxCellChars = 1, maxResponseChars = 1)
             .shouldBeInstanceOf<Outcome.Success<Limits>>()
     }
+
+    @Test
+    fun `a limit too large to be meant is refused before it overflows`() {
+        Limits.of(30, Int.MAX_VALUE, 1_000, 60_000).shouldBeInstanceOf<Outcome.Failure>()
+        Limits.of(Int.MAX_VALUE, 200, 1_000, 60_000).shouldBeInstanceOf<Outcome.Failure>()
+    }
 }

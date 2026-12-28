@@ -180,6 +180,8 @@ val jpackageZip by tasks.registering(Zip::class) {
     description = "Zips the app image for this operating system, for the GitHub release."
     group = "distribution"
     from(jpackageImage)
+    // Gradle gives every archived file the same permissions; the launcher and the runtime need theirs to run.
+    useFileSystemPermissions()
     archiveFileName = "$appName-${project.version}-$operatingSystem.zip"
     destinationDirectory = layout.buildDirectory.dir("distributions")
 }

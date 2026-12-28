@@ -53,7 +53,7 @@ class ResultTableBuilder(
         rowOffered = true
         if (rows.size == limits.maxRows) return stop(LimitHit.MAX_ROWS)
         val values = row.mapIndexed { index, value -> value?.let { cut(mask(index, it)) } }
-        val cost = values.sumOf { (it?.length ?: NULL_COST) + CELL_OVERHEAD }
+        val cost = values.sumOf { (it?.let(::jsonLength) ?: NULL_COST) + CELL_OVERHEAD }
         if (size + cost > limits.maxResponseChars) return stop(LimitHit.MAX_RESPONSE_CHARS)
         size += cost
         rows += values
@@ -94,7 +94,18 @@ class ResultTableBuilder(
         return value.take(limits.maxCellChars) + "…[+${value.length - limits.maxCellChars} chars]"
     }
 
+    /** The length of a value once written in a JSON string: quotes and backslashes take two characters, and so on. */
+    private fun jsonLength(value: String): Int =
+        value.sumOf { char ->
+            when (char) {
+                '"', '\\', '\n', '\r', '\t', '\b' -> 2
+                in ' '..'\uFFFF' -> 1
+                else -> UNICODE_ESCAPE
+            }
+        }
+
     private companion object {
+        const val UNICODE_ESCAPE = 6
         const val COLUMN_OVERHEAD = 6
         const val CELL_OVERHEAD = 3
         const val NULL_COST = 4

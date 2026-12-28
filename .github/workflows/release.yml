@@ -28,14 +28,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "25"
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Check that the tag matches the version in gradle.properties
         if: startsWith(github.ref, 'refs/tags/')
@@ -63,11 +63,20 @@ jobs:
             | "${{ matrix.launcher }}" --config "$RUNNER_TEMP/demo.toml" > "$RUNNER_TEMP/answer.txt"
           grep -q '"name":"sql-gateway-mcp"' "$RUNNER_TEMP/answer.txt"
 
+      # What people download is the zip, not the folder: 1.0.0 and 1.0.1 lost the launcher's execute permission in it.
+      - name: Unzip the package as a user would, and self-check it
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          launcher="${{ matrix.launcher }}"
+          unzip -q app/build/distributions/*.zip -d "$RUNNER_TEMP/unzipped"
+          "$RUNNER_TEMP/unzipped/${launcher#app/build/jpackage/image/}" --self-check
+
       - name: Self-check the runnable JAR
         if: matrix.os == 'ubuntu-latest'
         run: java -jar app/build/libs/sql-gateway-mcp-*-all.jar --self-check
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.os }}
           path: |
@@ -83,7 +92,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: package-*
           path: packages
@@ -94,7 +103,10 @@ jobs:
       - name: Put every package at the top level
         run: find packages -mindepth 2 -type f -exec mv -t packages {} + && ls -l packages
 
-      - uses: softprops/action-gh-release@v3
+      - name: Write the checksums
+        run: cd packages && sha256sum * | tee /tmp/SHA256SUMS && mv /tmp/SHA256SUMS .
+
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           files: packages/*
           generate_release_notes: true

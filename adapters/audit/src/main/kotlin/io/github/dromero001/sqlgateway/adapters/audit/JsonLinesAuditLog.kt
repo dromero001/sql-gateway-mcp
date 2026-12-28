@@ -30,6 +30,11 @@ class JsonLinesAuditLog(
                 put("tool", JsonPrimitive(record.tool))
                 put("connection", JsonPrimitive(record.connection))
                 put("statement", JsonPrimitive(record.statement?.take(MAX_STATEMENT_CHARS)))
+                // A statement cut short must not pass for the whole one.
+                record.statement?.length?.takeIf { it > MAX_STATEMENT_CHARS }?.let {
+                    put("statementLength", JsonPrimitive(it))
+                }
+                record.target?.let { put("target", JsonPrimitive(it)) }
                 put("parameterCount", JsonPrimitive(record.parameterCount))
                 put("outcome", JsonPrimitive(record.outcome.name))
                 put("rowCount", record.rowCount?.let(::JsonPrimitive) ?: JsonNull)

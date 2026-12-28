@@ -32,7 +32,10 @@ data class TableRef(
     val alias: String? = null,
 )
 
-/** A column a statement reads, as written: the qualifier is a table name or alias. */
+/**
+ * A column a statement reads, as written: the qualifier is a table name or alias. The name `*` stands for the whole
+ * row: every column of the qualifier's table, or of all the tables.
+ */
 data class ColumnRef(
     val qualifier: String?,
     val name: String,
@@ -65,7 +68,7 @@ data class StatementFacts(
     val statementCount: Int = 1,
     /** Base tables read anywhere in the statement; names of CTEs are not tables. */
     val tables: List<TableRef> = emptyList(),
-    /** Every column reference anywhere in the statement. */
+    /** Every column reference anywhere, and any other name the classifier could not place. */
     val columns: Set<ColumnRef> = emptySet(),
     /** Every function called, as written (possibly with a schema). */
     val functions: Set<String> = emptySet(),
@@ -75,7 +78,7 @@ data class StatementFacts(
     val derivedSources: Boolean = false,
     /** Every name given to an output column anywhere: select-item aliases and CTE or derived-table column lists. */
     val aliases: Set<String> = emptySet(),
-    /** Whether the statement combines queries (UNION, INTERSECT, EXCEPT), so a column has several sources. */
+    /** Whether any part combines queries (UNION, INTERSECT, EXCEPT), so a column has several sources. */
     val combinesQueries: Boolean = false,
     val dataModifyingCte: Boolean = false,
     val selectInto: Boolean = false,
@@ -85,4 +88,6 @@ data class StatementFacts(
     val conditionalComment: Boolean = false,
     /** A `--` not followed by a space: a comment to the parser, but an operator to MySQL and MariaDB. */
     val ambiguousComment: Boolean = false,
+    /** A word that starts a second statement in Transact-SQL, where no semicolon has to come between them. */
+    val strayVerb: String? = null,
 )

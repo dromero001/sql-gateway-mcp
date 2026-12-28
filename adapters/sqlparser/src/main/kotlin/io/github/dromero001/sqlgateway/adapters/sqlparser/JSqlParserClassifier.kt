@@ -21,7 +21,6 @@ import net.sf.jsqlparser.statement.select.ParenthesedSelect
 import net.sf.jsqlparser.statement.select.PlainSelect
 import net.sf.jsqlparser.statement.select.Select
 import net.sf.jsqlparser.statement.select.SelectItem
-import net.sf.jsqlparser.statement.select.SetOperationList
 
 /**
  * The [SqlClassifier] over JSqlParser: it parses the text, counts the statements, names the kind of the first one
@@ -32,44 +31,66 @@ class JSqlParserClassifier : SqlClassifier {
     override fun classify(
         sql: String,
         engine: Engine,
+    ): Classification =
+        when (val text = SqlText.read(sql, engine)) {
+            is SqlText.Refused -> Classification.Unparseable(text.reason)
+            is SqlText.Read -> classifyOrRefuse(text, engine)
+        }
+
+    private fun classifyOrRefuse(
+        text: SqlText.Read,
+        engine: Engine,
+    ): Classification =
+        try {
+            classify(text, engine)
+        } catch (_: StackOverflowError) {
+            Classification.Unparseable("the statement is nested too deeply")
+        }
+
+    /** The parser only ever sees the text as its engine reads it ([SqlText]), never the text as sent. */
+    private fun classify(
+        text: SqlText.Read,
+        engine: Engine,
     ): Classification {
         val statements =
             try {
-                parse(sql, engine)
+                parse(text.rewritten)
             } catch (exception: JSQLParserException) {
                 // Only text that does not parse is bridged (ParserGaps); what it gives is judged like any other.
-                ParserGaps.bridge(sql, engine)?.let { parseOrNull(it, engine) }
+                ParserGaps.bridge(text.rewritten, engine)?.let(::parseOrNull)
                     ?: return Classification.Unparseable(shortReason(exception))
             }
         if (statements.isNullOrEmpty()) return Classification.Unparseable("no statement found")
-        val comments = Comments.scan(sql, mysqlFamily = engine in mysqlComments)
         val first = statements.first()
         val kind = kindOf(first)
+        if (text.tableCommand && statements.size == 1 && kind is StatementKind.Query) {
+            return Classification.Unparseable("write SELECT * FROM t instead of TABLE t")
+        }
         val facts =
             if (statements.size == 1 && kind != null && kind !is StatementKind.Other) {
-                describe(first, kind)
+                describe(first, kind, text, engine)
             } else {
                 StatementFacts(kind = kind ?: StatementKind.Other("unknown"), statementCount = statements.size)
             }
         return Classification.Parsed(
-            facts.copy(conditionalComment = comments.conditional, ambiguousComment = comments.ambiguousDashes),
+            facts.copy(
+                functions = facts.functions + text.calls,
+                sequenceAccess = facts.sequenceAccess || text.nextValue,
+                conditionalComment = text.conditionalComment,
+                ambiguousComment = text.ambiguousDashes,
+                strayVerb = text.strayVerb,
+            ),
         )
     }
 
-    private fun parse(
-        sql: String,
-        engine: Engine,
-    ): List<Statement>? =
+    private fun parse(sql: String): List<Statement>? =
         CCJSqlParserUtil.parseStatements(sql) { parser ->
-            parser.withSquareBracketQuotation(engine == Engine.SQLSERVER).withTimeOut(PARSE_TIMEOUT_MS)
+            parser.withSquareBracketQuotation(false).withTimeOut(PARSE_TIMEOUT_MS)
         }
 
-    private fun parseOrNull(
-        sql: String,
-        engine: Engine,
-    ): List<Statement>? =
+    private fun parseOrNull(sql: String): List<Statement>? =
         try {
-            parse(sql, engine)
+            parse(sql)
         } catch (_: JSQLParserException) {
             null
         }
@@ -98,20 +119,25 @@ class JSqlParserClassifier : SqlClassifier {
     private fun describe(
         statement: Statement,
         kind: StatementKind,
+        text: SqlText.Read,
+        engine: Engine,
     ): StatementFacts {
-        val collector = FactsCollector()
-        collector.collect(statement)
         val query = (if (statement is ExplainStatement) null else statement as? Select)?.let(::unwrap)
-        val plain = query as? PlainSelect
+        // FOR JSON and FOR XML turn the rows into one document, so no output column is an item of the select list.
+        val plain = (query as? PlainSelect)?.takeUnless { text.rowsAsDocument }
+        val collector = FactsCollector(rowFunctions = engine in rowFunctionEngines)
+        collector.collect(statement, outputs = plain?.selectItems.orEmpty())
         return StatementFacts(
             kind = kind,
             tables = collector.tables(),
-            columns = collector.columns,
+            columns = collector.reads(text.names, everyStar = text.rowsAsDocument),
             functions = collector.functions,
-            outputs = plain?.selectItems?.map(::outputOf),
-            derivedSources = plain != null && fromItemsOf(plain).any { !collector.isBaseTable(it) },
+            outputs = plain?.selectItems?.map { outputOf(it, engine) },
+            derivedSources =
+                text.rowsAsDocument ||
+                    (plain != null && fromItemsOf(plain).any { !collector.isBaseTable(it) }),
             aliases = collector.aliases,
-            combinesQueries = query is SetOperationList,
+            combinesQueries = collector.combinesQueries,
             dataModifyingCte = collector.dataModifying,
             selectInto = collector.selectInto,
             lockingClause = collector.locking,
@@ -125,14 +151,36 @@ class JSqlParserClassifier : SqlClassifier {
     private fun fromItemsOf(plain: PlainSelect): List<FromItem> =
         listOfNotNull(plain.fromItem) + plain.joins.orEmpty().mapNotNull { it.fromItem }
 
-    private fun outputOf(item: SelectItem<*>): OutputItem =
-        when (val expression: Expression? = item.expression) {
-            is AllTableColumns -> OutputItem.Star(unquote(expression.table?.name))
-            is AllColumns -> OutputItem.Star(null)
-            is Column -> OutputItem.Column(columnRef(expression))
-            null -> OutputItem.Expression(emptySet())
-            else -> OutputItem.Expression(FactsCollector().also { it.collect(expression) }.columns)
+    private fun outputOf(
+        item: SelectItem<*>,
+        engine: Engine,
+    ): OutputItem {
+        val expression: Expression? = item.expression
+        val collector = FactsCollector(rowFunctions = engine in rowFunctionEngines)
+        return when {
+            expression is AllTableColumns -> {
+                OutputItem.Star(unquote(expression.table?.name))
+            }
+
+            expression is AllColumns -> {
+                OutputItem.Star(null)
+            }
+
+            expression is Column && !collector.isRowFunction(expression) -> {
+                OutputItem.Column(columnRef(expression))
+            }
+
+            expression == null -> {
+                OutputItem.Expression(emptySet())
+            }
+
+            else -> {
+                collector.collect(expression)
+                val text = SqlText.read(expression.toString(), engine) as? SqlText.Read
+                OutputItem.Expression(collector.reads(text?.names.orEmpty(), everyStar = true))
+            }
         }
+    }
 
     private fun nameOf(statement: Statement): String =
         statement.javaClass.simpleName
@@ -153,7 +201,9 @@ class JSqlParserClassifier : SqlClassifier {
     internal companion object {
         private const val PARSE_TIMEOUT_MS = 5_000L
         private const val MAX_REASON_CHARS = 160
-        private val mysqlComments = setOf(Engine.MYSQL, Engine.MARIADB, Engine.GENERIC)
+
+        /** Engines where `c.f` may call the function f with the whole row c. */
+        private val rowFunctionEngines = setOf(Engine.POSTGRESQL, Engine.GENERIC)
 
         fun columnRef(column: Column) = ColumnRef(unquote(column.table?.name), unquote(column.columnName)!!)
 

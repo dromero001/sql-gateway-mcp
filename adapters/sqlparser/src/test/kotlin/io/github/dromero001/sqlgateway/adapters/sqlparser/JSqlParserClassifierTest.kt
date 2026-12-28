@@ -83,7 +83,7 @@ class JSqlParserClassifierTest {
     @Test
     fun `functions are reported wherever they are called, with their schema`() {
         facts("SELECT lower(name) FROM customers WHERE pg_catalog.length(name) > coalesce(?, 0)").functions shouldBe
-            setOf("lower", "pg_catalog.length", "coalesce")
+            setOf("lower", "pg_catalog.length", "length", "coalesce")
         facts("SELECT * FROM dblink('h', 'SELECT 1') AS t(a int)").functions shouldContainAll listOf("dblink")
     }
 
@@ -127,11 +127,10 @@ class JSqlParserClassifierTest {
     }
 
     @Test
-    fun `a keyword-named name glued to a quoted one stays unparseable, never read as one longer name`() {
-        // PostgreSQL reads this as the column sample with the alias x; quoting sample alone would glue the two.
-        classifier
-            .classify("""SELECT sample"x" FROM customers""", Engine.POSTGRESQL)
-            .shouldBeInstanceOf<Classification.Unparseable>()
+    fun `a name glued to a quoted one is two names, never one longer name`() {
+        val facts = facts("""SELECT sample"x" FROM customers""")
+        facts.columns shouldBe setOf(ColumnRef(null, "sample"))
+        facts.aliases shouldBe setOf("x")
     }
 
     @Test

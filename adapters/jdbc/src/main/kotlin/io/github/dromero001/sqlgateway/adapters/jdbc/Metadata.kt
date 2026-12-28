@@ -220,10 +220,11 @@ internal class Metadata(
                     toColumn = getString("PKCOLUMN_NAME"),
                 )
             }
+        // Drivers sort the rows by table and position, so the columns of two keys between the same tables alternate.
         val groups = mutableListOf<MutableList<KeyRow>>()
         rows.forEach { row ->
-            val last = groups.lastOrNull()
-            if (last != null && continues(last.first(), row)) last += row else groups += mutableListOf(row)
+            val open = groups.firstOrNull { it.size == row.sequence - 1 && continues(it.first(), row) }
+            if (open != null) open += row else groups += mutableListOf(row)
         }
         return groups.map { group ->
             val first = group.first()
@@ -243,7 +244,8 @@ internal class Metadata(
     private fun continues(
         first: KeyRow,
         row: KeyRow,
-    ) = row.sequence > 1 && first.name == row.name && first.fromTable == row.fromTable
+    ) = first.name == row.name && first.fromSchema == row.fromSchema && first.fromTable == row.fromTable &&
+        first.toSchema == row.toSchema && first.toTable == row.toTable
 
     private fun indexes(
         catalog: String?,

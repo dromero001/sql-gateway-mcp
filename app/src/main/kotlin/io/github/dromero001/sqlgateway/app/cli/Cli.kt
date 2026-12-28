@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PrintStream
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
 import kotlin.concurrent.thread
@@ -131,6 +132,10 @@ class Cli(
     }
 
     private fun createDemo(target: Path): Int {
+        if (Files.exists(target)) {
+            err.println("$NAME: $target already exists; choose another name or delete it first")
+            return USAGE_ERROR
+        }
         val file = DemoDatabase.create(target)
         out.println("Demo database written to $file")
         return 0

@@ -1,6 +1,7 @@
 package io.github.dromero001.sqlgateway.adapters.jdbc
 
 import io.github.dromero001.sqlgateway.application.port.SecretResolver
+import io.github.dromero001.sqlgateway.domain.BindValue
 import io.github.dromero001.sqlgateway.domain.ConnectionName
 import io.github.dromero001.sqlgateway.domain.Engine
 import io.github.dromero001.sqlgateway.domain.GatewayError
@@ -27,6 +28,9 @@ abstract class TestDatabase {
 
     /** A read-only account, where the engine has accounts. */
     abstract val reader: Account?
+
+    /** Accounts whose own grants look read-only and yet can write: through a role, or some columns only. */
+    open val indirectWriters: List<Account> = emptyList()
 
     /** The schema (or catalog) the fixture lives in, as the engine names it; null where there are none. */
     abstract val schema: String?
@@ -70,8 +74,23 @@ abstract class TestDatabase {
             "INSERT INTO accounts VALUES (12, 2, 0.00)",
         )
 
+    /** Two composite keys between the same two tables, and anything else an engine's own tests need. */
+    open val extras: List<String> =
+        listOf(
+            "CREATE TABLE pairs (a INT NOT NULL, b INT NOT NULL, PRIMARY KEY (a, b))",
+            "CREATE TABLE links (id INT NOT NULL PRIMARY KEY, x1 INT, x2 INT, y1 INT, y2 INT, " +
+                "CONSTRAINT fk_x FOREIGN KEY (x1, x2) REFERENCES pairs (a, b), " +
+                "CONSTRAINT fk_y FOREIGN KEY (y1, y2) REFERENCES pairs (a, b))",
+        )
+
+    /** A query, its parameters and the only value it must return, for types an engine treats in its own way. */
+    open val valueProbes: List<Triple<String, List<BindValue>, String>> = emptyList()
+
     open val cleanup: List<String> =
         listOf(
+            "DROP TABLE IF EXISTS links",
+            "DROP TABLE IF EXISTS pairs",
+            "DROP TABLE IF EXISTS odd_types",
             "DROP VIEW IF EXISTS intruder_view",
             "DROP VIEW IF EXISTS customer_names",
             "DROP TABLE IF EXISTS intruder",
@@ -98,7 +117,7 @@ abstract class TestDatabase {
                 prepared = true
             }
             cleanup.forEach { runCatching { connection.createStatement().use { s -> s.execute(it) } } }
-            (fixture + grants).forEach { sql -> connection.createStatement().use { it.execute(sql) } }
+            (fixture + extras + grants).forEach { sql -> connection.createStatement().use { it.execute(sql) } }
         }
     }
 

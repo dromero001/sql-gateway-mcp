@@ -243,8 +243,21 @@ class JdbcGateway(
                         null,
                     ),
                 )
+        // Drivers let the URL win over the properties, so a setting that keeps the connection safe cannot be there.
+        dialect.properties().keys.firstOrNull { settings.url.sets(it) }?.let {
+            return Outcome.Failure(
+                GatewayError.InvalidRequest(
+                    "the URL of this connection sets $it, which the gateway sets itself; remove it",
+                ),
+            )
+        }
         val properties = Properties()
-        settings.properties.forEach { (key, value) -> properties.setProperty(key, value) }
+        dialect.defaults().filterKeys { !settings.url.sets(it) }.forEach { (key, value) ->
+            properties.setProperty(key, value)
+        }
+        settings.properties
+            .filterKeys { key -> dialect.properties().keys.none { it.equals(key, ignoreCase = true) } }
+            .forEach { (key, value) -> properties.setProperty(key, value) }
         settings.user?.let { properties.setProperty("user", it) }
         settings.password?.let { reference ->
             when (val secret = secrets.resolve(reference)) {
@@ -262,6 +275,9 @@ class JdbcGateway(
             )
         }
     }
+
+    private fun String.sets(property: String) =
+        Regex("[?&;]\\s*${Regex.escape(property)}\\s*=", RegexOption.IGNORE_CASE).containsMatchIn(this)
 
     private fun databaseError(exception: SQLException) =
         GatewayError.DatabaseError(clean(exception.message), exception.sqlState)

@@ -18,11 +18,11 @@ prueban contra motores reales en la CI; cualquier otra base de datos con driver 
   puede escribir.
 - **Todos los límites están en el servidor**: tiempo máximo, filas, tamaño de celda y de respuesta. Un resultado
   recortado lo dice, y por qué límite.
-- **Secretos por referencia**: la configuración guarda `env:CONTRASEÑA_VENTAS`, nunca la contraseña; las herramientas
+- **Secretos por referencia**: la configuración guarda `env:CLAVE_VENTAS`, nunca la contraseña; las herramientas
   reciben el *nombre* de una conexión, nunca una URL ni un usuario.
 - **Enmascarado** de columnas sensibles (IBAN, email, DNI…) por configuración.
 - **Registro de auditoría** en JSON Lines: quién preguntó qué, cuándo y cuántas filas volvieron, nunca los datos.
-- **Probado a conciencia**: 293 sentencias hostiles contra el clasificador, una misma batería de contrato contra seis
+- **Probado a conciencia**: más de 500 sentencias, la mayoría hostiles, contra el clasificador, una misma batería de contrato contra seis
   motores, y una prueba de defensa que manda escrituras saltándose el clasificador y comprueba que nada cambia.
 
 ## El modelo de amenazas, con honestidad
@@ -31,7 +31,8 @@ prueban contra motores reales en la CI; cualquier otra base de datos con driver 
    `SELECT … INTO`, bloqueos, secuencias, funciones de la lista negra del motor ni comentarios condicionales de MySQL.
    El SQL que no se entiende se rechaza; dos construcciones válidas que JSqlParser 5.4 no entiende (`GLOB` de SQLite y
    un nombre `sample`) se reescriben solo para el clasificador, con el propio léxico del parser, y se juzgan como
-   cualquier otra sentencia (ADR 2).
+   cualquier otra sentencia (ADR 2). Antes que el parser, un lector propio corta el texto con las reglas de cada motor
+   y rechaza lo que admita dos lecturas, para que nadie esconda una escritura en una cadena o un comentario.
 2. **Capa 2, la transacción de solo lectura** del motor, y un rollback tras cada llamada.
 3. **Capa 3, una cuenta de base de datos de solo lectura.**
 
@@ -40,7 +41,8 @@ prueban contra motores reales en la CI; cualquier otra base de datos con driver 
 > solo lectura. `list_connections` y `--check-config` avisan cuando la cuenta puede escribir.
 
 El enmascarado reduce la exposición accidental de datos personales, pero es por naturaleza un mejor esfuerzo: la
-protección real de una columna es una vista o un permiso de columna.
+protección real de una columna es una vista o un permiso de columna. `hash` y `keep-last-N` valen para la columna tal
+cual; cualquier cálculo sobre ella sale oculto, y también el mensaje de error si pudiera citar su valor.
 
 ## Uso rápido
 

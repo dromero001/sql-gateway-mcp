@@ -38,3 +38,23 @@ a result column, so the rule was refined:
 
 A view that renames a masked column is still out of reach unless a rule names the view's column too (`*.email`
 covers both); the README says so.
+
+## Note, 2026-12-28: columns read without being named (1.1.0)
+
+A review showed ways around the rules above, each reproduced on a real engine before it was closed:
+
+- `*` hides the names. `WITH x(a, b) AS (SELECT * FROM customers) SELECT b FROM x` reads a masked column that appears
+  nowhere in the text. A star counts as reading every column when what is behind it can be reached without its name:
+  through a list of names given by position, a set operation, or the row used as one value. Otherwise the column keeps
+  its name and is seen where it is used.
+- A table's name or alias is its whole row in PostgreSQL: `to_json(c)`, `c::text`, and even `c.to_json`.
+- `hash` and `keep-last-N` applied to an expression gave the value away in pieces (`substr(iban, 1, 4)`), or character
+  by character with a dictionary of hashed letters. They now apply to the column itself; anything computed from it, or
+  whose origin is in doubt, is redacted.
+- Errors quote values: `CAST(email AS INTEGER)` answers `invalid input syntax for type integer: "ana@…"`. When a
+  statement reads a masked column, the engine's message is withheld unless its SQLSTATE or its fixed beginning says that
+  it can only name parts of the statement; the SQLSTATE is always kept.
+
+The price is more masking when a query unites `SELECT *` queries over tables with masked columns. The contract test
+runs forty such queries on every engine and looks for pieces of the hidden values in rows and errors alike. What a
+query can infer (`WHERE email LIKE 'a%'`) stays out of reach, as said above.

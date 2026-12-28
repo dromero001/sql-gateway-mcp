@@ -10,10 +10,29 @@ import io.github.dromero001.sqlgateway.domain.Masker
 import io.github.dromero001.sqlgateway.domain.MaskingPolicy
 import io.github.dromero001.sqlgateway.domain.Outcome
 import io.github.dromero001.sqlgateway.domain.QueryPolicy
+import io.github.dromero001.sqlgateway.domain.ResultTable
 import io.github.dromero001.sqlgateway.domain.ResultTableBuilder
 import io.github.dromero001.sqlgateway.domain.StatementFacts
 import io.github.dromero001.sqlgateway.domain.StatementKind
 import io.github.dromero001.sqlgateway.domain.Verdict
+
+/** A statement that may run, and whether it reads a masked column. */
+data class PreparedQuery(
+    val facts: StatementFacts,
+    val request: QueryRequest,
+    private val readsMasked: Boolean,
+) {
+    /** Runs it; the engine's error loses its message when that could quote a masked value. */
+    fun run(execute: (QueryRequest) -> Outcome<ResultTable>): Outcome<ResultTable> {
+        val outcome = execute(request)
+        val error = (outcome as? Outcome.Failure)?.error
+        return if (readsMasked && error is GatewayError.DatabaseError) {
+            Outcome.Failure(error.withoutData())
+        } else {
+            outcome
+        }
+    }
+}
 
 /** Classifies and judges a statement, then prepares its request: the path every statement takes. */
 class StatementRunner(
@@ -26,7 +45,7 @@ class StatementRunner(
         parameters: List<BindValue>,
         limits: Limits = profile.limits,
         plan: Boolean = false,
-    ): Outcome<Pair<StatementFacts, QueryRequest>> {
+    ): Outcome<PreparedQuery> {
         if (sql.isBlank()) return Outcome.Failure(GatewayError.InvalidRequest("the statement is empty"))
         return when (val verdict = QueryPolicy.judge(classifier.classify(sql, profile.engine), profile.engine)) {
             is Verdict.Refused -> {
@@ -41,7 +60,7 @@ class StatementRunner(
                     QueryRequest(sql, parameters, limits) { columns, sources ->
                         ResultTableBuilder(columns, masking.decide(verdict.facts, sources), masker, limits)
                     }
-                Outcome.Success(verdict.facts to request)
+                Outcome.Success(PreparedQuery(verdict.facts, request, readsMasked = masking.readsMasked(verdict.facts)))
             }
         }
     }

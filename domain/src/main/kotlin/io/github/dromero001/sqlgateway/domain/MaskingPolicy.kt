@@ -24,33 +24,56 @@ data class ReportedColumn(
  *
  * Drivers disagree on what they report (some give the alias as the column name, some give no table for an
  * expression), so the select list as parsed is trusted over the driver, and doubt resolves to masking.
+ *
+ * A rule's own mask (a hash, the last characters) is only for the column itself. Anything computed from it, or whose
+ * origin is in doubt, is redacted: a query could otherwise ask for the value piece by piece.
  */
 class MaskingPolicy(
     private val rules: List<MaskingRule>,
 ) {
+    /** Whether the statement reads a masked column anywhere, so that even an error message could quote its values. */
+    fun readsMasked(facts: StatementFacts): Boolean = facts.columns.any { maskOf(it, facts.tables) != null }
+
     fun decide(
         facts: StatementFacts,
         reported: List<ReportedColumn>,
     ): List<Mask?> {
         if (rules.isEmpty()) return reported.map { null }
-        val readMasks = facts.columns.mapNotNull { maskOf(it, facts.tables) }
+        val doubt = if (readsMasked(facts)) Mask.Redact else null
         val positions = if (facts.derivedSources) null else positionsOf(facts.outputs, reported.size)
         return reported.mapIndexed { index, column ->
-            (maskOfSource(column) ?: maskOfUnreported(column, facts)) ?: when {
-                readMasks.isEmpty() -> {
-                    null
-                }
-
-                else -> {
-                    when (val item = positions?.get(index)) {
-                        is OutputItem.Column -> maskOf(item.ref, facts.tables)
-                        is OutputItem.Expression -> Mask.strongest(item.reads.mapNotNull { maskOf(it, facts.tables) })
-                        is OutputItem.Star, null -> fallback(column, facts, readMasks)
+            val source = maskOfSource(column)
+            val item = positions?.get(index)
+            if (source != null && !facts.combinesQueries && item !is OutputItem.Expression) {
+                source
+            } else {
+                val origin =
+                    when (item) {
+                        is OutputItem.Column -> maskOfColumn(item.ref, facts.tables)
+                        is OutputItem.Expression -> redactIf(item.reads.any { maskOf(it, facts.tables) != null })
+                        is OutputItem.Star -> null
+                        null -> if (isPlainBaseColumn(column, facts)) null else doubt
                     }
-                }
+                Mask.strongest(listOfNotNull(source, maskOfUnreported(column, facts), origin))
             }
         }
     }
+
+    private fun redactIf(condition: Boolean) = if (condition) Mask.Redact else null
+
+    /** A column in the select list; the name of a table there is its whole row as one value. */
+    private fun maskOfColumn(
+        ref: ColumnRef,
+        tables: List<TableRef>,
+    ): Mask? = if (wholeRowOf(ref, tables).isEmpty()) maskOf(ref, tables) else redactIf(maskOf(ref, tables) != null)
+
+    private fun wholeRowOf(
+        ref: ColumnRef,
+        tables: List<TableRef>,
+    ) = tables.filter { ref.qualifier == null && it.isCalled(ref.name) }
+
+    private fun TableRef.isCalled(text: String) =
+        text.equals(alias, ignoreCase = true) || text.equals(name, ignoreCase = true)
 
     private fun maskOfSource(column: ReportedColumn): Mask? =
         if (column.table.isNullOrBlank() || column.column.isNullOrBlank()) {
@@ -73,19 +96,16 @@ class MaskingPolicy(
         ref: ColumnRef,
         tables: List<TableRef>,
     ): Mask? {
-        val qualified =
-            ref.qualifier?.let { qualifier ->
-                tables.filter {
-                    qualifier.equals(it.alias, ignoreCase = true) || qualifier.equals(it.name, ignoreCase = true)
-                }
-            }
-        val candidates = qualified?.ifEmpty { null } ?: tables
+        val column = ref.name.takeUnless { it == "*" }
+        val qualified = ref.qualifier?.let { qualifier -> tables.filter { it.isCalled(qualifier) } }
+        val candidates =
+            (qualified?.ifEmpty { null } ?: tables).map { it to column } + wholeRowOf(ref, tables).map { it to null }
         val masks =
             if (candidates.isEmpty()) {
-                rules.filter { it.pattern.matches(null, null, ref.name) }.map { it.mask }
+                rules.filter { it.pattern.matches(null, null, column) }.map { it.mask }
             } else {
-                candidates.flatMap { table ->
-                    rules.filter { it.pattern.matches(table.schema, table.name, ref.name) }.map { it.mask }
+                candidates.flatMap { (table, name) ->
+                    rules.filter { it.pattern.matches(table.schema, table.name, name) }.map { it.mask }
                 }
             }
         return Mask.strongest(masks)
@@ -120,18 +140,15 @@ class MaskingPolicy(
         }
     }
 
-    private fun fallback(
+    /** Whether the driver vouches for the column as one of a base table, under its own name. */
+    private fun isPlainBaseColumn(
         column: ReportedColumn,
         facts: StatementFacts,
-        readMasks: List<Mask>,
-    ): Mask? {
-        val plainBaseColumn =
-            !facts.combinesQueries &&
-                !column.table.isNullOrBlank() &&
-                !column.column.isNullOrBlank() &&
-                column.column.equals(column.label, ignoreCase = true) &&
-                facts.aliases.none { it.equals(column.label, ignoreCase = true) } &&
-                facts.tables.any { it.name.equals(column.table, ignoreCase = true) }
-        return if (plainBaseColumn) null else Mask.strongest(readMasks)
-    }
+    ): Boolean =
+        !facts.combinesQueries &&
+            !column.table.isNullOrBlank() &&
+            !column.column.isNullOrBlank() &&
+            column.column.equals(column.label, ignoreCase = true) &&
+            facts.aliases.none { it.equals(column.label, ignoreCase = true) } &&
+            facts.tables.any { it.name.equals(column.table, ignoreCase = true) }
 }

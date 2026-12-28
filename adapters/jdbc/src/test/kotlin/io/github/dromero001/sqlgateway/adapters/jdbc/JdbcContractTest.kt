@@ -24,6 +24,7 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -95,6 +96,15 @@ abstract class JdbcContractTest {
     }
 
     @Test
+    fun `an account that writes through a role, or only some columns, is not taken for a read-only one`() {
+        db.indirectWriters.forEach { account ->
+            val status = (db.gateway(account).status(name) as Outcome.Success).value
+            println("${db.engine} | ${account.user} -> ${status.writeAccess}")
+            withClue("${account.user}: $status") { status.writeAccess.shouldBeInstanceOf<WriteAccess.CanWrite>() }
+        }
+    }
+
+    @Test
     fun `the read-only account can read the fixture through the gateway`() {
         val reader = db.reader ?: return
         val outcome = db.gateway(reader).query(name, request("SELECT name FROM customers ORDER BY id"))
@@ -138,6 +148,25 @@ abstract class JdbcContractTest {
             .toTable
             .lowercase() shouldBe "customers"
         accounts.indexes.map { it.name.lowercase() } shouldContain "idx_accounts_customer"
+    }
+
+    @Test
+    fun `two composite keys between the same tables are told apart, from both sides`() {
+        val expected = setOf(listOf("x1", "x2") to listOf("a", "b"), listOf("y1", "y2") to listOf("a", "b"))
+        val links = (gateway.describe(name, db.schema, "links") as Outcome.Success).value
+        val pairs = (gateway.describe(name, db.schema, "pairs") as Outcome.Success).value
+        listOf(links.foreignKeysOut, pairs.foreignKeysIn).forEach { keys ->
+            keys.size shouldBe 2
+            keys.map { it.fromColumns.map(String::lowercase) to it.toColumns.map(String::lowercase) }.toSet() shouldBe
+                expected
+        }
+    }
+
+    @Test
+    fun `values of the engine's own types come back as they are`() {
+        db.valueProbes.forEach { (sql, parameters, expected) ->
+            withClue(sql) { query(sql, parameters).rows shouldBe listOf(listOf(expected)) }
+        }
     }
 
     @Test
@@ -212,8 +241,10 @@ abstract class JdbcContractTest {
         }
     }
 
-    @Test
-    fun `masked columns stay masked however the query reaches them`() {
+    private val secrets =
+        listOf("ana@example.com", "luis@example.com", "ES9121000418450200051332", "ES7921000813610123456789")
+
+    private val masked: UseCases by lazy {
         val profile =
             ConnectionProfile(
                 name = name,
@@ -226,18 +257,107 @@ abstract class JdbcContractTest {
                         MaskingRule(ColumnPattern(null, "*", "iban"), Mask.KeepLast(4)),
                     ),
             )
-        val useCases =
-            UseCases.create(
-                directory = ConnectionDirectory(listOf(profile)),
-                classifier = JSqlParserClassifier(),
-                catalog = gateway,
-                executor = gateway,
-                audit = RecordingAuditLog(),
-                clock = FixedClock(),
-                masker = Masker(ByteArray(32) { 7 }),
+        UseCases.create(
+            directory = ConnectionDirectory(listOf(profile)),
+            classifier = JSqlParserClassifier(),
+            catalog = gateway,
+            executor = gateway,
+            audit = RecordingAuditLog(),
+            clock = FixedClock(),
+            masker = Masker(ByteArray(32) { 7 }),
+        )
+    }
+
+    /** Queries that read hidden columns without naming them, or in pieces: each engine accepts some of them. */
+    private val roundaboutQueries =
+        listOf(
+            "SELECT x.b FROM (SELECT * FROM customers) x(a, n, b, d)",
+            "WITH x(a, n, b, d) AS (SELECT * FROM customers) SELECT b, d FROM x",
+            "WITH x(a, n, b, d) AS (SELECT * FROM customers) SELECT n FROM x UNION SELECT b FROM x",
+            "SELECT t.b FROM customers t(a, n, b, d)",
+            "SELECT upper(t.b) FROM customers AS t(a, n, b, d)",
+            "SELECT 1, 'x', 'x', 'x' FROM accounts UNION ALL SELECT * FROM customers",
+            "SELECT '1' AS a, 'x' AS b, 'x' AS c, 'x' AS d UNION ALL SELECT * FROM customers",
+            "SELECT b FROM (SELECT 1 AS a, 'x' AS n, 'x' AS b, 'x' AS d UNION ALL SELECT * FROM customers) s",
+            "SELECT to_json(c) FROM customers c",
+            "SELECT to_json(customers) FROM customers",
+            "SELECT c FROM customers c",
+            "SELECT c::text AS t FROM customers c",
+            "SELECT (c).email AS t FROM customers c",
+            "SELECT c.to_json FROM customers c",
+            "SELECT c.row_to_json AS j FROM customers c",
+            "SELECT s.j FROM (SELECT c.to_jsonb AS j FROM customers c) s",
+            "SELECT s.j FROM (SELECT json_agg(c) AS j FROM customers c) s",
+            "SELECT j.value FROM customers c, json_each_text(to_json(c)) j",
+            "SELECT row_to_json(x) FROM (SELECT * FROM customers) x",
+            "SELECT ROW(c.*) FROM customers c",
+            "SELECT (SELECT c) FROM customers c",
+            "SELECT (SELECT t.b FROM (SELECT * FROM customers) t(a, n, b, d) WHERE t.a = 1)",
+            "SELECT (array_agg(email))[1] FROM customers",
+            "SELECT string_agg(name, ',' ORDER BY email), max(email) FROM customers",
+            "SELECT max(email) OVER (PARTITION BY id) FROM customers",
+            "SELECT first_value(name) OVER (ORDER BY email), min(iban) OVER () AS name FROM customers",
+            "SELECT substring(iban, 1, 4) AS iban FROM customers",
+            "SELECT substr(iban, 1, 4) AS a, substr(iban, 5, 4) AS b FROM customers",
+            "SELECT reverse(iban) AS iban FROM customers",
+            "SELECT CASE WHEN email IS NULL THEN 'none' ELSE email END AS name FROM customers",
+            "SELECT CAST(email AS int) FROM customers",
+            "SELECT CAST(email AS INTEGER) FROM customers",
+            "SELECT name FROM customers WHERE CAST(email AS INTEGER) = 1",
+            "SELECT CAST(b AS INTEGER) FROM (SELECT * FROM customers) t(a, n, b, d)",
+            "SELECT (SELECT * FROM customers FOR JSON AUTO) AS j",
+            "SELECT * FROM customers FOR JSON AUTO",
+            "SELECT * FROM customers FOR XML AUTO",
+            "SELECT extractvalue(1, concat('~', email)) FROM customers",
+            "SELECT json_extract('{}', email) FROM customers",
+            "SELECT TABLE_NAME FROM (TABLE customers) t(a, b, TABLE_NAME, d)",
+            "TABLE customers",
+        )
+
+    @Test
+    fun `no query the engine accepts shows a hidden value, whole or in pieces, nor does its error`() {
+        // Pieces of at least four characters of each value, except the last four of an IBAN, which its rule shows.
+        val pieces =
+            (
+                secrets.take(2).flatMap { it.windowed(6) } +
+                    secrets.drop(2).flatMap { it.dropLast(4).windowed(4) }
             )
-        val secrets =
-            listOf("ana@example.com", "luis@example.com", "ES9121000418450200051332", "ES7921000813610123456789")
+        val reversed = secrets.drop(2).map { it.reversed().take(6) }
+        var accepted = 0
+        roundaboutQueries.forEach { sql ->
+            val text =
+                when (val outcome = masked.runQuery.execute("test", "test", sql, emptyList())) {
+                    is Outcome.Success -> {
+                        outcome.value.rows
+                            .also { accepted++ }
+                            .toString()
+                    }
+
+                    is Outcome.Failure -> {
+                        // The SQLSTATE is digits of its own: it would match a piece of an IBAN.
+                        outcome.error.message.replace(Regex("""\(SQLState \w+\)"""), "")
+                    }
+                }
+            println("${db.engine} | $sql -> $text")
+            withClue("$sql -> $text") {
+                (pieces + reversed).filter { text.contains(it, ignoreCase = true) } shouldBe emptyList()
+            }
+        }
+        withClue("queries the engine accepted") { accepted shouldBeGreaterThan 5 }
+    }
+
+    @Test
+    fun `an error that cannot hold data still says what is wrong when masking applies`() {
+        masked.runQuery
+            .execute("test", "test", "SELECT email, no_such_column FROM customers", emptyList())
+            .shouldBeInstanceOf<Outcome.Failure>()
+            .error.message
+            .lowercase() shouldContain "no_such_column"
+    }
+
+    @Test
+    fun `masked columns stay masked however the query reaches them`() {
+        val useCases = masked
         val queries =
             listOf(
                 "SELECT * FROM customers ORDER BY id",

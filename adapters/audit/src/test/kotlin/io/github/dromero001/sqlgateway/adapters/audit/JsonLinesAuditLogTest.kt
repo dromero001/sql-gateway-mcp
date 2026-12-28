@@ -81,4 +81,17 @@ class JsonLinesAuditLogTest {
                 ?.content shouldBe "run_query"
         }
     }
+
+    @Test
+    fun `a statement cut short says how long it was`() {
+        val log = JsonLinesAuditLog(file)
+        log.record(record.copy(statement = "x".repeat(20_001)))
+        log.record(record.copy(statement = null, target = "schema=crm table=customers"))
+
+        val (cut, metadata) = file.readLines().map { Json.parseToJsonElement(it).jsonObject }
+        cut["statementLength"]?.jsonPrimitive?.content shouldBe "20001"
+        cut["statement"]?.jsonPrimitive?.content?.length shouldBe 20_000
+        metadata["target"]?.jsonPrimitive?.content shouldBe "schema=crm table=customers"
+        metadata["statementLength"] shouldBe null
+    }
 }

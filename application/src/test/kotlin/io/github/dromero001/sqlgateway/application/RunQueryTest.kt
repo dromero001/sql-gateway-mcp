@@ -23,6 +23,7 @@ import io.github.dromero001.sqlgateway.domain.TableRef
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
 
@@ -182,6 +183,30 @@ class RunQueryTest {
     }
 
     @Test
+    fun `the engine's message is withheld when the statement reads a masked column, whose value it could quote`() {
+        val fixture = Fixture(masking = listOf(MaskingRule(ColumnPattern(null, "customers", "email"), Mask.Redact)))
+        fixture.classifier.answers[sql] =
+            Classification.Parsed(
+                StatementFacts(
+                    kind = StatementKind.Query,
+                    tables = listOf(TableRef(null, "customers")),
+                    columns = setOf(ColumnRef(null, "email")),
+                ),
+            )
+        fixture.database.failures[sql] = GatewayError.DatabaseError("invalid input: \"ana@example.com\"", "22P02")
+
+        val error =
+            fixture.useCases.runQuery
+                .execute("claude", "sales", sql, emptyList())
+                .shouldBeInstanceOf<Outcome.Failure>()
+                .error
+
+        error.message shouldContain "withheld"
+        error.message shouldContain "22P02"
+        error.message shouldNotContain "ana@"
+    }
+
+    @Test
     fun `an empty statement is an invalid request`() {
         Fixture()
             .useCases.runQuery
@@ -213,5 +238,21 @@ class RunQueryTest {
                 .value
 
         plan.rows shouldBe listOf(listOf("Seq Scan on customers"))
+    }
+
+    @Test
+    fun `a call that breaks inside is still answered and audited`() {
+        val fixture = Fixture(masking = listOf(MaskingRule(ColumnPattern(null, "customers", "email"), Mask.Redact)))
+        // One reported source for two columns: the result builder refuses it with an exception.
+        fixture.database.results[sql] = customers.copy(sources = customers.sources.take(1))
+
+        fixture.useCases.runQuery
+            .execute("claude", "sales", sql, emptyList())
+            .shouldBeInstanceOf<Outcome.Failure>()
+            .error
+            .shouldBeInstanceOf<GatewayError.Internal>()
+        fixture.audit.records
+            .single()
+            .detail shouldBe "Internal"
     }
 }

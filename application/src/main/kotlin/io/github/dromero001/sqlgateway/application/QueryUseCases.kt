@@ -4,10 +4,12 @@ import io.github.dromero001.sqlgateway.application.port.DatabaseCatalog
 import io.github.dromero001.sqlgateway.application.port.QueryExecutor
 import io.github.dromero001.sqlgateway.domain.BindValue
 import io.github.dromero001.sqlgateway.domain.GatewayError
+import io.github.dromero001.sqlgateway.domain.LimitHit
 import io.github.dromero001.sqlgateway.domain.Outcome
 import io.github.dromero001.sqlgateway.domain.ResultTable
 import io.github.dromero001.sqlgateway.domain.StatementKind
 import io.github.dromero001.sqlgateway.domain.flatMap
+import io.github.dromero001.sqlgateway.domain.map
 
 /** `run_query`: one read-only statement, with bind parameters, capped and masked. */
 class RunQuery(
@@ -24,12 +26,13 @@ class RunQuery(
     ): Outcome<ResultTable> =
         auditor.record(
             Call("run_query", client, connection, sql, parameters.size),
+        ) {
             directory.find(connection).flatMap { profile ->
-                runner.prepare(profile, sql, parameters).flatMap { (_, request) ->
-                    executor.query(profile.name, request)
+                runner.prepare(profile, sql, parameters).flatMap { prepared ->
+                    prepared.run { executor.query(profile.name, it) }
                 }
-            },
-        )
+            }
+        }
 }
 
 /** `sample_rows`: the first rows of a table, with the query built by the server, not by the model. */
@@ -54,17 +57,30 @@ class SampleRows(
             )
         }
         var statement: String? = null
-        val outcome =
+        val call =
+            Call("sample_rows", client, connection, target = Call.target("schema" to schema, "table" to table))
+        return auditor.record(call, { statement }) {
             directory.find(connection).flatMap { profile ->
                 catalog.sampleStatement(profile.name, schema, table).flatMap { sql ->
                     statement = sql
-                    val limits = profile.limits.copy(maxRows = minOf(rows ?: DEFAULT_ROWS, profile.limits.maxRows))
-                    runner.prepare(profile, sql, emptyList(), limits).flatMap { (_, request) ->
-                        executor.query(profile.name, request)
-                    }
+                    val asked = rows ?: DEFAULT_ROWS
+                    val limits = profile.limits.copy(maxRows = minOf(asked, profile.limits.maxRows))
+                    runner
+                        .prepare(profile, sql, emptyList(), limits)
+                        .flatMap { prepared -> prepared.run { executor.query(profile.name, it) } }
+                        // The rows asked for are the whole answer: a sample is not a truncated result.
+                        .map {
+                            if (asked >
+                                limits.maxRows
+                            ) {
+                                it
+                            } else {
+                                it.copy(truncatedBy = it.truncatedBy - LimitHit.MAX_ROWS)
+                            }
+                        }
                 }
             }
-        return auditor.record(Call("sample_rows", client, connection, statement), outcome)
+        }
     }
 
     private companion object {
@@ -87,16 +103,17 @@ class ExplainQuery(
     ): Outcome<ResultTable> =
         auditor.record(
             Call("explain_query", client, connection, sql, parameters.size),
+        ) {
             directory.find(connection).flatMap { profile ->
-                runner.prepare(profile, sql, parameters, plan = true).flatMap { (facts, request) ->
-                    if (facts.kind == StatementKind.ExplainOfQuery) {
+                runner.prepare(profile, sql, parameters, plan = true).flatMap { prepared ->
+                    if (prepared.facts.kind == StatementKind.ExplainOfQuery) {
                         Outcome.Failure(
                             GatewayError.InvalidRequest("explain_query adds EXPLAIN itself: pass the query itself"),
                         )
                     } else {
-                        executor.explain(profile.name, request)
+                        prepared.run { executor.explain(profile.name, it) }
                     }
                 }
-            },
-        )
+            }
+        }
 }

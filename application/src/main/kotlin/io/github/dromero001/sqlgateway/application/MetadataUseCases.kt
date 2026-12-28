@@ -2,6 +2,8 @@ package io.github.dromero001.sqlgateway.application
 
 import io.github.dromero001.sqlgateway.application.port.DatabaseCatalog
 import io.github.dromero001.sqlgateway.domain.ConnectionStatus
+import io.github.dromero001.sqlgateway.domain.GatewayError
+import io.github.dromero001.sqlgateway.domain.Limits
 import io.github.dromero001.sqlgateway.domain.Outcome
 import io.github.dromero001.sqlgateway.domain.TableDescription
 import io.github.dromero001.sqlgateway.domain.TableSummary
@@ -26,6 +28,7 @@ class ListConnections(
     fun execute(client: String): Outcome<List<ConnectionOverview>> =
         auditor.record(
             Call("list_connections", client, null),
+        ) {
             Outcome.Success(
                 directory.profiles.map { profile ->
                     val status = catalog.status(profile.name)
@@ -37,8 +40,8 @@ class ListConnections(
                         warnings = ConnectionWarnings.of(status),
                     )
                 },
-            ),
-        )
+            )
+        }
 }
 
 /** The warnings a connection's status deserves: unreachable, an account that can write, or one not checked. */
@@ -85,8 +88,13 @@ class ListSchemas(
     ): Outcome<List<String>> =
         auditor.record(
             Call("list_schemas", client, connection),
-            directory.find(connection).flatMap { catalog.schemas(it.name) },
-        )
+        ) {
+            directory.find(connection).flatMap { profile ->
+                catalog.schemas(profile.name).flatMap { found ->
+                    profile.limits.fitting(found, found.sumOf { it.length }, "${found.size} schemas")
+                }
+            }
+        }
 }
 
 /** `list_tables`, optionally of one schema and matching a LIKE pattern. */
@@ -102,9 +110,18 @@ class ListTables(
         pattern: String?,
     ): Outcome<List<TableSummary>> =
         auditor.record(
-            Call("list_tables", client, connection),
-            directory.find(connection).flatMap { catalog.tables(it.name, schema, pattern) },
-        )
+            Call("list_tables", client, connection, target = Call.target("schema" to schema, "pattern" to pattern)),
+        ) {
+            directory.find(connection).flatMap { profile ->
+                catalog.tables(profile.name, schema, pattern).flatMap { found ->
+                    val size =
+                        found.sumOf {
+                            ENTRY_OVERHEAD + it.name.length + (it.schema?.length ?: 0) + (it.comment?.length ?: 0)
+                        }
+                    profile.limits.fitting(found, size, "${found.size} tables; ask for one schema or a name pattern")
+                }
+            }
+        }
 }
 
 /** `describe_table`. */
@@ -120,7 +137,31 @@ class DescribeTable(
         table: String,
     ): Outcome<TableDescription> =
         auditor.record(
-            Call("describe_table", client, connection),
-            directory.find(connection).flatMap { catalog.describe(it.name, schema, table) },
-        )
+            Call("describe_table", client, connection, target = Call.target("schema" to schema, "table" to table)),
+        ) {
+            directory.find(connection).flatMap { profile ->
+                catalog.describe(profile.name, schema, table).flatMap { found ->
+                    val size =
+                        found.columns.sumOf {
+                            ENTRY_OVERHEAD + it.name.length + it.type.length +
+                                (it.default?.length ?: 0) + (it.comment?.length ?: 0)
+                        } + ENTRY_OVERHEAD * (found.foreignKeysIn.size + found.foreignKeysOut.size + found.indexes.size)
+                    val detail =
+                        "a description of ${found.columns.size} columns; read the columns you need from the " +
+                            "engine's catalog with run_query"
+                    profile.limits.fitting(found, size, detail)
+                }
+            }
+        }
 }
+
+/** What a table, a column or a key takes in the answer besides its names. */
+private const val ENTRY_OVERHEAD = 60
+
+/** The answer if it fits in a response, or TooLarge: the limits are for metadata too (ADR 3). */
+private fun <T> Limits.fitting(
+    answer: T,
+    size: Int,
+    detail: String,
+): Outcome<T> =
+    if (size <= maxResponseChars) Outcome.Success(answer) else Outcome.Failure(GatewayError.TooLarge(detail))

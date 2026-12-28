@@ -70,6 +70,47 @@ object QueryPolicy {
                     "query_to_xml_and_xmlschema",
                     "cursor_to_xml",
                     "table_to_xml",
+                    "table_to_xml_and_xmlschema",
+                    "table_to_xmlschema",
+                    "schema_to_xml",
+                    "schema_to_xml_and_xmlschema",
+                    "schema_to_xmlschema",
+                    "database_to_xml",
+                    "database_to_xml_and_xmlschema",
+                    "database_to_xmlschema",
+                    "ts_stat",
+                    "ts_rewrite",
+                    "crosstab",
+                    "crosstabn",
+                    "connectby",
+                    "xpath_table",
+                    "dblink_connect_u",
+                    "dblink_open",
+                    "dblink_fetch",
+                    "dblink_disconnect",
+                    "dblink_get_result",
+                    "lo_open",
+                    "lowrite",
+                    "lo_get",
+                    "loread",
+                    "pg_ls_logdir",
+                    "pg_ls_waldir",
+                    "pg_ls_tmpdir",
+                    "pg_ls_archive_statusdir",
+                    "pg_read_server_files",
+                    "pg_current_logfile",
+                    "pg_log_backend_memory_contexts",
+                    "pg_stat_reset",
+                    "pg_stat_reset_shared",
+                    "pg_stat_statements_reset",
+                    "pg_wal_replay_pause",
+                    "pg_wal_replay_resume",
+                    "pg_backup_start",
+                    "pg_backup_stop",
+                    "pg_export_snapshot",
+                    "pg_replication_slot_advance",
+                    "pg_logical_slot_get_changes",
+                    "pg_logical_slot_get_binary_changes",
                 ),
             Engine.MYSQL to mysqlFamily(),
             Engine.MARIADB to mysqlFamily(),
@@ -85,6 +126,18 @@ object QueryPolicy {
                     "xp_fileexist",
                     "sp_executesql",
                     "sp_oacreate",
+                    "fn_trace_gettable",
+                    "fn_get_audit_file",
+                    "fn_xe_file_target_read_file",
+                    "fn_xe_telemetry_blob_target_read_file",
+                    "fn_dump_dblog",
+                    "fn_dblog",
+                    "dm_os_file_exists",
+                    "dm_os_enumerate_filesystem",
+                    "dm_db_stats_histogram",
+                    "dm_exec_sql_text",
+                    "dm_exec_input_buffer",
+                    "ai_generate_embeddings",
                 ),
             Engine.SQLITE to setOf("load_extension", "writefile", "readfile", "edit", "fts3_tokenizer"),
             Engine.H2 to
@@ -97,8 +150,34 @@ object QueryPolicy {
                     "cancel_session",
                     "abort_session",
                     "set",
+                    "disk_space_used",
                 ),
+            // Engines without a dialect of their own: packages of Oracle that write files, open connections or wait.
+            Engine.GENERIC to
+                setOf("utl_http", "utl_file", "utl_tcp", "utl_smtp", "utl_inaddr", "httpuritype", "dbms_xmlgen") +
+                setOf("dbms_xmlquery", "dbms_sql", "dbms_scheduler", "dbms_lock", "dbms_ldap", "dbms_pipe") +
+                setOf("read_csv", "read_csv_auto", "read_parquet", "read_json", "read_text", "read_blob", "glob") +
+                setOf("url", "file", "s3", "remote", "executable", "sys_context"),
         )
+
+    /** Catalog tables that hold values of other tables, passwords or other sessions' statements. */
+    private val deniedTables: Map<Engine, Set<String>> =
+        mapOf(
+            Engine.POSTGRESQL to
+                setOf("pg_stats", "pg_statistic", "pg_stats_ext", "pg_stats_ext_exprs", "pg_statistic_ext_data") +
+                setOf("pg_authid", "pg_shadow", "pg_largeobject", "pg_user_mapping", "pg_user_mappings"),
+            Engine.MYSQL to mysqlTables(),
+            Engine.MARIADB to mysqlTables(),
+            Engine.SQLSERVER to setOf("sql_logins", "syslogins", "sysprocesses"),
+            Engine.SQLITE to setOf("sqlite_stat3", "sqlite_stat4"),
+        )
+
+    private fun mysqlTables() =
+        setOf("column_statistics", "column_stats", "global_priv", "innodb_ft_index_table", "innodb_ft_index_cache")
+
+    /** The tables refused on [engine]; the generic engine refuses those of every engine. */
+    private fun deniedTables(engine: Engine): Set<String> =
+        if (engine == Engine.GENERIC) deniedTables.values.flatten().toSet() else deniedTables[engine].orEmpty()
 
     private fun mysqlFamily() =
         setOf(
@@ -146,7 +225,12 @@ object QueryPolicy {
     ): String? {
         val kind = facts.kind
         val deniedHere = deniedFunctions(engine)
-        val deniedCall = facts.functions.map(::bareName).firstOrNull { it in deniedHere }
+        val deniedCall =
+            facts.functions
+                .flatMap { it.split('.') }
+                .map(::bareName)
+                .firstOrNull { it in deniedHere }
+        val deniedTable = facts.tables.map { bareName(it.name) }.firstOrNull { it in deniedTables(engine) }
         return when {
             facts.statementCount != 1 -> {
                 "send exactly one statement per call, not ${facts.statementCount}"
@@ -178,6 +262,16 @@ object QueryPolicy {
 
             facts.sequenceAccess -> {
                 "NEXT VALUE FOR changes a sequence"
+            }
+
+            facts.strayVerb != null -> {
+                "${facts.strayVerb} starts another statement on ${engine.displayName}, even without a semicolon; " +
+                    "if it is a name, quote it"
+            }
+
+            deniedTable != null -> {
+                "the table $deniedTable is not allowed: it holds values copied from other tables, credentials or " +
+                    "other sessions' statements"
             }
 
             deniedCall != null -> {

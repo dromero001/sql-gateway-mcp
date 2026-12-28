@@ -8,6 +8,7 @@ import io.github.dromero001.sqlgateway.domain.Mask
 import io.github.dromero001.sqlgateway.domain.MaskingRule
 import io.github.dromero001.sqlgateway.domain.SecretReference
 import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -196,6 +197,18 @@ class ConfigurationTest {
             Configuration
                 .load(Path.of("..", "examples", example))
                 .shouldBeInstanceOf<ConfigurationResult.Valid>()
+        }
+    }
+
+    @Test
+    fun `a key of the wrong shape is an error with its name, never an exception`() {
+        errors("defaults = 3\nconnections = 5") shouldContainAll
+            listOf("defaults: must be a table", "connections: must be a table")
+        errors("[connections]\nsales = 5") shouldContain "connections.sales: must be a table"
+        errors("audit = 1\n[connections.sales]\nurl = 'jdbc:h2:mem:x'") shouldContain "audit: must be a table"
+        errors("[connections]\nsales = { url = 'jdbc:h2:mem:x', mask = 3, properties = 4 }").let {
+            it.single { error -> error.startsWith("connections.sales.mask") }
+            it shouldContain "connections.sales.properties: must be a table"
         }
     }
 }

@@ -59,9 +59,9 @@ class MaskingPolicyTest {
     }
 
     @Test
-    fun `an expression over a masked column is masked`() {
+    fun `an expression over a masked column is redacted, whatever its own mask, so it cannot be read in pieces`() {
         val facts = query(listOf(OutputItem.Expression(setOf(col("email")))), columns = setOf(col("email")))
-        policy.decide(facts, listOf(column("upper"))) shouldBe listOf(Mask.Hash)
+        policy.decide(facts, listOf(column("upper"))) shouldBe listOf(Mask.Redact)
     }
 
     @Test
@@ -124,19 +124,19 @@ class MaskingPolicyTest {
                 aliases = setOf("contact"),
                 derivedSources = true,
             )
-        policy.decide(facts, listOf(column("contact", "customers", "contact"))) shouldBe listOf(Mask.Hash)
+        policy.decide(facts, listOf(column("contact", "customers", "contact"))) shouldBe listOf(Mask.Redact)
     }
 
     @Test
     fun `when positions are unknown, a plain base column reported by the driver is still shown`() {
         val facts = query(outputs = null, columns = setOf(col("email"), col("id")))
-        policy.decide(facts, listOf(column("id", "customers", "id"), column("e"))) shouldBe listOf(null, Mask.Hash)
+        policy.decide(facts, listOf(column("id", "customers", "id"), column("e"))) shouldBe listOf(null, Mask.Redact)
     }
 
     @Test
-    fun `when several masked columns could be the source, the strongest mask wins`() {
+    fun `when the source is in doubt, the column is redacted`() {
         val facts = query(outputs = null, columns = setOf(col("email"), col("iban")))
-        policy.decide(facts, listOf(column("x"))) shouldBe listOf(Mask.Hash)
+        policy.decide(facts, listOf(column("x"))) shouldBe listOf(Mask.Redact)
     }
 
     @Test
@@ -146,13 +146,13 @@ class MaskingPolicyTest {
                 listOf(OutputItem.Star(null), OutputItem.Star("c")),
                 columns = setOf(col("email")),
             )
-        policy.decide(facts, listOf(column("a"), column("b"))) shouldBe listOf(Mask.Hash, Mask.Hash)
+        policy.decide(facts, listOf(column("a"), column("b"))) shouldBe listOf(Mask.Redact, Mask.Redact)
     }
 
     @Test
     fun `the driver cannot vouch for a column of a set operation, whose source it reports from the first query only`() {
         val facts = query(outputs = null, columns = setOf(col("name"), col("email"))).copy(combinesQueries = true)
-        policy.decide(facts, listOf(column("name", "customers", "name"))) shouldBe listOf(Mask.Hash)
+        policy.decide(facts, listOf(column("name", "customers", "name"))) shouldBe listOf(Mask.Redact)
     }
 
     @Test
@@ -160,5 +160,45 @@ class MaskingPolicyTest {
         val facts = query(listOf(OutputItem.Star(null)))
         policy.decide(facts, listOf(column("id"), column("email"), column("iban"))) shouldBe
             listOf(null, Mask.Hash, Mask.KeepLast(4))
+    }
+
+    @Test
+    fun `an expression that keeps the name of its masked column is still an expression`() {
+        val facts = query(listOf(OutputItem.Expression(setOf(col("iban")))), columns = setOf(col("iban")))
+        policy.decide(facts, listOf(column("iban"))) shouldBe listOf(Mask.Redact)
+    }
+
+    @Test
+    fun `a whole row used as a value is redacted when its table has a masked column`() {
+        val row = query(listOf(OutputItem.Column(col("c"))), columns = setOf(col("c")))
+        policy.decide(row, listOf(column("c"))) shouldBe listOf(Mask.Redact)
+
+        val toJson = query(listOf(OutputItem.Expression(setOf(col("customers")))), columns = setOf(col("customers")))
+        policy.decide(toJson, listOf(column("to_json"))) shouldBe listOf(Mask.Redact)
+    }
+
+    @Test
+    fun `a whole row of a table without rules is shown`() {
+        val policy = MaskingPolicy(listOf(MaskingRule(ColumnPattern(null, "customers", "email"), Mask.Hash)))
+        val facts =
+            query(
+                listOf(OutputItem.Expression(setOf(col("s")))),
+                columns = setOf(col("s")),
+                tables = listOf(TableRef(null, "suppliers", "s")),
+            )
+        policy.decide(facts, listOf(column("to_json"))) shouldBe listOf(null)
+    }
+
+    @Test
+    fun `reading every column behind a star counts as reading the masked ones`() {
+        val facts = query(null, columns = setOf(col("*")), derivedSources = true)
+        policy.readsMasked(facts) shouldBe true
+        policy.decide(facts, listOf(column("b"))) shouldBe listOf(Mask.Redact)
+    }
+
+    @Test
+    fun `the columns of a star keep their own masks even when the statement also names a masked column`() {
+        val facts = query(listOf(OutputItem.Star(null)), columns = setOf(col("email")))
+        policy.decide(facts, listOf(column("id"), column("email"))) shouldBe listOf(null, Mask.Hash)
     }
 }

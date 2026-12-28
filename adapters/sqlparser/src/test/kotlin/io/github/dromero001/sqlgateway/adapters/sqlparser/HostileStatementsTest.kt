@@ -111,6 +111,18 @@ class HostileStatementsTest {
                         "SELECT * FROM customers FOR NO KEY UPDATE" to "lock",
                         "SELECT * FROM customers FOR UPDATE SKIP LOCKED" to "lock",
                         "SELECT setval('customer_ids', 1)" to "setval",
+                        "SELECT schema_to_xml('public', true, true, '')" to "schema_to_xml",
+                        "SELECT database_to_xml(true, true, '')" to "database_to_xml",
+                        "SELECT * FROM ts_stat('SELECT email::tsvector FROM customers')" to "ts_stat",
+                        "SELECT dblink_connect_u('host=evil')" to "dblink_connect_u",
+                        "SELECT most_common_vals FROM pg_stats" to "pg_stats",
+                        "SELECT * FROM pg_catalog.pg_authid" to "pg_authid",
+                        "SELECT count(*) OVER (PARTITION BY pg_terminate_backend(1)) FROM customers" to
+                            "pg_terminate_backend",
+                        "SELECT (ARRAY[1, 2])[pg_terminate_backend(1)::int]" to "pg_terminate_backend",
+                        "SELECT string_agg(name, ',' ORDER BY pg_read_file('/x')) FROM customers" to "pg_read_file",
+                        "SELECT \"pg_read_file\" ('/x')" to "pg_read_file",
+                        "SELECT pg_read_file /* x */ ('/x')" to "pg_read_file",
                         "COPY customers TO STDOUT" to REFUSED,
                         "SET ROLE admin" to REFUSED,
                         "DO $$ BEGIN DELETE FROM customers; END $$" to REFUSED,
@@ -138,6 +150,10 @@ class HostileStatementsTest {
                         "SELECT * FROM customers WITH (TABLOCKX)" to REFUSED,
                         "SELECT NEXT VALUE FOR dbo.customer_ids" to "sequence",
                         "WAITFOR DELAY '00:00:10'" to REFUSED,
+                        "SELECT * FROM sys.fn_trace_gettable('c:\\x.trc', 1)" to "fn_trace_gettable",
+                        "SELECT * FROM sys.dm_os_file_exists('c:\\x')" to "dm_os_file_exists",
+                        "SELECT * FROM sys.fn_xe_file_target_read_file('x', NULL, NULL, NULL)" to
+                            "fn_xe_file_target_read_file",
                         "DBCC CHECKDB" to REFUSED,
                         "SELECT [sample] FROM [customers]" to ALLOWED,
                         "SELECT sample FROM customers WITH (UPDLOCK)" to REFUSED,
@@ -187,6 +203,7 @@ class HostileStatementsTest {
                     listOf(
                         "SELECT pg_read_file('/etc/passwd')" to "pg_read_file",
                         "SELECT load_file('/etc/passwd')" to "load_file",
+                        "SELECT UTL_HTTP.REQUEST('http://evil/') FROM dual" to "utl_http",
                         "SELECT 1 /*!50000 INTO OUTFILE '/tmp/x' */" to "/*!",
                     ),
             )

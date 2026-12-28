@@ -8,6 +8,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.ResultSetMetaData
+import java.sql.SQLException
 
 internal object PostgresDialect : Dialect(Engine.POSTGRESQL) {
     override val readOnlyTransaction =
@@ -17,8 +18,10 @@ internal object PostgresDialect : Dialect(Engine.POSTGRESQL) {
         name.lowercase().let { it == "information_schema" || it.startsWith("pg_") }
 
     // The extended protocol never runs more than one statement per call.
-    override fun properties() =
-        mapOf("readOnly" to "true", "preferQueryMode" to "extended", "connectTimeout" to "10", "loginTimeout" to "10")
+    override fun properties() = mapOf("readOnly" to "true", "preferQueryMode" to "extended")
+
+    // With stringtype=unspecified a text parameter takes the type of what it is compared with: a date, a uuid…
+    override fun defaults() = mapOf("connectTimeout" to "10", "loginTimeout" to "10", "stringtype" to "unspecified")
 
     override fun sessionStatements(timeoutSeconds: Int) =
         listOf("SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = ${timeoutSeconds * MILLIS}")
@@ -27,24 +30,8 @@ internal object PostgresDialect : Dialect(Engine.POSTGRESQL) {
         connection: Connection,
         url: String,
     ): WriteAccess {
-        val reasons = mutableListOf<String>()
-        connection
-            .strings(
-                "SELECT rolsuper, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = current_user",
-            ).firstOrNull()
-            ?.let { (superuser, createRole, createDb) ->
-                if (superuser == "t") reasons += "superuser"
-                if (createRole == "t") reasons += "CREATEROLE"
-                if (createDb == "t") reasons += "CREATEDB"
-            }
-        connection
-            .strings(
-                "SELECT table_schema || '.' || table_name || ': ' || string_agg(DISTINCT privilege_type, ', ') " +
-                    "FROM information_schema.table_privileges WHERE grantee IN (current_user, 'PUBLIC') " +
-                    "AND privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE') " +
-                    "AND table_schema NOT IN ('pg_catalog', 'information_schema') " +
-                    "GROUP BY table_schema, table_name ORDER BY 1 LIMIT 5",
-            ).mapTo(reasons) { it.first().orEmpty() }
+        val reasons = connection.strings(PRIVILEGED_ROLES).mapTo(mutableListOf()) { it.first().orEmpty() }
+        connection.strings(WRITABLE_TABLES).mapTo(reasons) { it.first().orEmpty() }
         connection
             .strings(
                 "SELECT 'CREATE on schema ' || nspname FROM pg_namespace " +
@@ -52,7 +39,9 @@ internal object PostgresDialect : Dialect(Engine.POSTGRESQL) {
                     "AND nspname <> 'information_schema' ORDER BY 1 LIMIT 5",
             ).mapTo(reasons) { it.first().orEmpty() }
         return if (reasons.isEmpty()) {
-            WriteAccess.ReadOnly("no superuser, CREATE, INSERT, UPDATE, DELETE or TRUNCATE privilege found")
+            WriteAccess.ReadOnly(
+                "no superuser, CREATE, INSERT, UPDATE, DELETE or TRUNCATE privilege found, own or by a role",
+            )
         } else {
             WriteAccess.CanWrite(reasons)
         }
@@ -79,6 +68,34 @@ internal object PostgresDialect : Dialect(Engine.POSTGRESQL) {
         )
 
     private const val MILLIS = 1_000
+
+    /** Attributes and predefined roles that write or run programs, held by the account or by any role it can take. */
+    private const val PRIVILEGED_ROLES =
+        """
+        SELECT CASE WHEN r.rolname = current_user THEN '' ELSE 'through the role ' || r.rolname || ': ' END ||
+               concat_ws(', ', CASE WHEN r.rolsuper THEN 'superuser' END, CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+                         CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+                         CASE WHEN r.rolname IN ('pg_write_all_data', 'pg_write_server_files', 'pg_execute_server_program')
+                              THEN 'writes' END)
+        FROM pg_roles r
+        WHERE pg_has_role(current_user, r.oid, 'MEMBER')
+          AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+               OR r.rolname IN ('pg_write_all_data', 'pg_write_server_files', 'pg_execute_server_program'))
+        ORDER BY 1 LIMIT 5
+        """
+
+    /** Tables that the account, or any role it can take, may write, whole or some columns. */
+    private const val WRITABLE_TABLES =
+        """
+        SELECT n.nspname || '.' || c.relname || ': writable' ||
+               CASE WHEN r.rolname = current_user THEN '' ELSE ' through the role ' || r.rolname END
+        FROM pg_roles r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE pg_has_role(current_user, r.oid, 'MEMBER') AND NOT r.rolsuper
+          AND c.relkind IN ('r', 'p', 'v', 'f') AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\_%'
+          AND (has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE')
+               OR has_table_privilege(r.oid, c.oid, 'DELETE, TRUNCATE'))
+        ORDER BY 1 LIMIT 5
+        """
 }
 
 /** MySQL and MariaDB: the same read-only transaction, each with its own statement timeout. */
@@ -101,11 +118,13 @@ internal class MysqlDialect(
                 "allowLoadLocalInfile" to "false",
                 "allowUrlInLocalInfile" to "false",
                 "autoDeserialize" to "false",
-                "connectTimeout" to "10000",
             )
         } else {
-            mapOf("allowMultiQueries" to "false", "allowLocalInfile" to "false", "connectTimeout" to "10000")
+            mapOf("allowMultiQueries" to "false", "allowLocalInfile" to "false")
         }
+
+    // TINYINT(1) is a number that some applications use as a flag: read as a boolean, a 5 would come back as true.
+    override fun defaults() = mapOf("connectTimeout" to "10000", "tinyInt1isBit" to "false")
 
     override fun sessionStatements(timeoutSeconds: Int) =
         listOf(
@@ -121,27 +140,64 @@ internal class MysqlDialect(
         connection: Connection,
         url: String,
     ): WriteAccess {
-        val reasons =
-            connection
-                .strings("SHOW GRANTS")
-                .mapNotNull { it.firstOrNull() }
-                .filter { it.startsWith("GRANT ") && " ON " in it }
-                .flatMap { grant ->
-                    val privileges =
-                        grant
-                            .removePrefix("GRANT ")
-                            .substringBefore(" ON ")
-                            .split(',')
-                            .map { it.trim() }
-                    val on = grant.substringAfter(" ON ").substringBefore(" TO ")
-                    privileges.filter(::writes).map { "$it ON $on" }
+        val own = connection.strings("SHOW GRANTS").mapNotNull { it.firstOrNull() }
+        val roles = own.flatMap(::rolesIn)
+        val reasons = own.flatMap(::writesIn).toMutableList()
+        try {
+            roles.forEach { role ->
+                withRole(connection, role).flatMap(::writesIn).filter { it !in reasons }.mapTo(reasons) {
+                    "$it, through the role $role"
                 }
+            }
+        } catch (exception: SQLException) {
+            if (reasons.isEmpty()) {
+                return WriteAccess.Unknown("the grants of its roles could not be read: ${exception.message}")
+            }
+        }
         return if (reasons.isEmpty()) {
-            WriteAccess.ReadOnly("SHOW GRANTS lists no privilege that writes")
+            WriteAccess.ReadOnly("SHOW GRANTS lists no privilege that writes, own or by a role")
         } else {
             WriteAccess.CanWrite(reasons.take(MAX_REASONS))
         }
     }
+
+    /** The account's grants with [role] and the roles inside it; the account itself may ask for these. */
+    private fun withRole(
+        connection: Connection,
+        role: String,
+    ): List<String> =
+        if (engine == Engine.MYSQL) {
+            connection.strings("SHOW GRANTS FOR CURRENT_USER() USING $role").mapNotNull { it.firstOrNull() }
+        } else {
+            connection.createStatement().use { it.execute("SET ROLE $role") }
+            try {
+                connection.strings("SHOW GRANTS").mapNotNull { it.firstOrNull() }
+            } finally {
+                connection.createStatement().use { it.execute("SET ROLE NONE") }
+            }
+        }
+
+    /** The privileges that write in a `GRANT … ON … TO …`, without the columns of a column grant. */
+    private fun writesIn(grant: String): List<String> {
+        if (!grant.startsWith("GRANT ") || " ON " !in grant) return emptyList()
+        val privileges =
+            grant
+                .removePrefix("GRANT ")
+                .substringBefore(" ON ")
+                .replace(columnList, "")
+                .split(',')
+                .map { it.trim() }
+        val on = grant.substringAfter(" ON ").substringBefore(" TO ")
+        return privileges.filter(::writes).map { "$it ON $on" }
+    }
+
+    /** The roles in a ``GRANT `role`@`%` TO …``, which has no ON: MySQL lists several, MariaDB one per line. */
+    private fun rolesIn(grant: String): List<String> =
+        if (grant.startsWith("GRANT ") && " ON " !in grant) {
+            roleName.findAll(grant.removePrefix("GRANT ").substringBefore(" TO ")).map { it.value }.toList()
+        } else {
+            emptyList()
+        }
 
     private fun writes(privilege: String): Boolean {
         val name = privilege.uppercase()
@@ -157,6 +213,8 @@ internal class MysqlDialect(
     private companion object {
         const val MILLIS = 1_000
         const val MAX_REASONS = 5
+        val columnList = Regex("""\s*\([^)]*\)""")
+        val roleName = Regex("""`[^`]+`(?:@`[^`]*`)?|'[^']+'(?:@'[^']*')?|\w+""")
         val writePrivileges =
             setOf(
                 "ALL",
@@ -196,7 +254,7 @@ internal object SqlServerDialect : Dialect(Engine.SQLSERVER) {
     override fun isSystemSchema(name: String) =
         name.lowercase().let { it in setOf("information_schema", "sys", "guest") || it.startsWith("db_") }
 
-    override fun properties() = mapOf("loginTimeout" to "10")
+    override fun defaults() = mapOf("loginTimeout" to "10")
 
     override fun explain(sql: String) = sql
 
@@ -219,13 +277,7 @@ internal object SqlServerDialect : Dialect(Engine.SQLSERVER) {
             )
         val row = connection.strings("SELECT " + checks.joinToString { it.first }).first()
         val reasons = checks.filterIndexed { index, _ -> row[index] == "1" }.map { it.second }.toMutableList()
-        connection
-            .strings(
-                "SELECT TOP 5 p.permission_name + ' on ' + ISNULL(OBJECT_SCHEMA_NAME(p.major_id) + '.' + " +
-                    "OBJECT_NAME(p.major_id), 'the database') FROM sys.database_permissions p " +
-                    "WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID() AND p.state IN ('G', 'W') " +
-                    "AND p.permission_name IN ('INSERT', 'UPDATE', 'DELETE', 'ALTER', 'CONTROL', 'TAKE OWNERSHIP')",
-            ).mapTo(reasons) { it.first().orEmpty() }
+        connection.strings(WRITABLE_OBJECTS).mapTo(reasons) { it.first().orEmpty() }
         return if (reasons.isEmpty()) {
             WriteAccess.ReadOnly("no write role or permission found")
         } else {
@@ -238,12 +290,34 @@ internal object SqlServerDialect : Dialect(Engine.SQLSERVER) {
             "SELECT s.name, t.name, SUM(p.rows) FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id " +
                 "JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1) GROUP BY s.name, t.name",
         )
+
+    /**
+     * The effective permissions, whatever role they come from, on every table and view; then the grants on columns
+     * alone, which the object's own permissions do not show.
+     */
+    private const val WRITABLE_OBJECTS =
+        """
+        SELECT TOP 5 x.reason FROM (
+          SELECT p.name + ' on ' + SCHEMA_NAME(o.schema_id) + '.' + o.name AS reason
+          FROM sys.objects o CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('ALTER')) p(name)
+          WHERE o.type IN ('U', 'V') AND
+                HAS_PERMS_BY_NAME(QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name), 'OBJECT', p.name) = 1
+          UNION ALL
+          SELECT 'UPDATE on ' + OBJECT_SCHEMA_NAME(c.object_id) + '.' + OBJECT_NAME(c.object_id) + '.' + c.name
+          FROM sys.database_permissions p
+          JOIN sys.columns c ON c.object_id = p.major_id AND c.column_id = p.minor_id
+          WHERE p.class = 1 AND p.minor_id > 0 AND p.permission_name = 'UPDATE' AND p.state IN ('G', 'W')
+            AND (p.grantee_principal_id = DATABASE_PRINCIPAL_ID() OR IS_ROLEMEMBER(USER_NAME(p.grantee_principal_id)) = 1)
+        ) x
+        """
 }
 
 /** SQLite opens the file read-only and refuses writes on the connection; the file's permissions play layer 3. */
 internal object SqliteDialect : Dialect(Engine.SQLITE) {
     override val readOnlyTransaction =
         "the file is opened read-only (SQLITE_OPEN_READONLY) with PRAGMA query_only, rolled back after every call"
+
+    override val typesPerValue = true
 
     // 1 is SQLITE_OPEN_READONLY: without SQLITE_OPEN_CREATE, a mistyped path is an error, not a new empty file.
     override fun properties() = mapOf("open_mode" to "1")
@@ -318,14 +392,22 @@ internal class H2Dialect(
         ) {
             reasons += "administrator"
         }
+        // INFORMATION_SCHEMA.RIGHTS is empty for a plain user; ROLES holds the roles the user has, nested ones too.
+        val roles = connection.strings("SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ROLES").mapNotNull { it.first() }
+        val user = connection.strings("SELECT CURRENT_USER").first().first()
         connection
             .strings(
-                "SELECT TABLE_SCHEMA || '.' || TABLE_NAME || ': ' || RIGHTS FROM INFORMATION_SCHEMA.RIGHTS " +
-                    "WHERE GRANTEE = CURRENT_USER AND (RIGHTS LIKE '%INSERT%' OR RIGHTS LIKE '%UPDATE%' " +
-                    "OR RIGHTS LIKE '%DELETE%' OR RIGHTS LIKE '%ALTER%')",
-            ).mapTo(reasons) { it.first().orEmpty() }
+                "SELECT GRANTEE, PRIVILEGE_TYPE, TABLE_SCHEMA || '.' || TABLE_NAME " +
+                    "FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE PRIVILEGE_TYPE <> 'SELECT'",
+            ).filter { (grantee) -> grantee == user || grantee in roles }
+            .mapTo(reasons) { (grantee, privilege, table) ->
+                "$privilege on $table" + if (grantee == user) "" else ", through the role $grantee"
+            }
         return if (reasons.isEmpty()) {
-            WriteAccess.ReadOnly("not an administrator and no write rights granted")
+            WriteAccess.ReadOnly(
+                "not an administrator and no write rights on tables, own or by a role; " +
+                    "rights on whole schemas are not visible",
+            )
         } else {
             WriteAccess.CanWrite(reasons)
         }

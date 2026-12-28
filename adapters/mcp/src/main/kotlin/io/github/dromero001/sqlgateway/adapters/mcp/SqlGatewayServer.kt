@@ -1,5 +1,6 @@
 package io.github.dromero001.sqlgateway.adapters.mcp
 
+import io.github.dromero001.sqlgateway.application.Call
 import io.github.dromero001.sqlgateway.application.UseCases
 import io.github.dromero001.sqlgateway.domain.Outcome
 import io.modelcontextprotocol.kotlin.sdk.server.ClientConnection
@@ -23,6 +24,8 @@ import kotlinx.io.asSink
 import kotlinx.io.asSource
 import kotlinx.io.buffered
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -96,7 +99,9 @@ class SqlGatewayServer(
             try {
                 withContext(Dispatchers.IO) { dispatch(client, tool, arguments) }
             } catch (invalid: InvalidArguments) {
-                Outcome.Failure(invalid.error)
+                val connection = (request.arguments?.get("connection") as? JsonPrimitive)?.contentOrNull
+                val sql = (request.arguments?.get("sql") as? JsonPrimitive)?.contentOrNull
+                useCases.rejected(Call(tool, client, connection, sql), invalid.error)
             }
         return when (outcome) {
             is Outcome.Success -> {

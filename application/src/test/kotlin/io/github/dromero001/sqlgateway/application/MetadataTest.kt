@@ -121,4 +121,24 @@ class MetadataTest {
 
         fixture.audit.records.map { it.outcome } shouldBe listOf(AuditOutcome.FAILED, AuditOutcome.FAILED)
     }
+
+    @Test
+    fun `the audit log says which table or schema a metadata call asked about`() {
+        fixture.useCases.listTables.execute("claude", "sales", "crm", "con%")
+        fixture.useCases.describeTable.execute("claude", "sales", null, "customers")
+
+        fixture.audit.records.map { it.target } shouldBe listOf("schema=crm pattern=con%", "table=customers")
+    }
+
+    @Test
+    fun `a list of tables that would not fit in a response is refused with a way to narrow it`() {
+        repeat(500) { fixture.database.tables += TableSummary("public", "table_$it", "TABLE") }
+
+        fixture.useCases.listTables
+            .execute("claude", "sales", null, null)
+            .shouldBeInstanceOf<Outcome.Failure>()
+            .error
+            .shouldBeInstanceOf<GatewayError.TooLarge>()
+            .message shouldContain "pattern"
+    }
 }

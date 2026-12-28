@@ -70,17 +70,17 @@ private class Reader(
             )
         }
         unknownKeys(toml, "", setOf("defaults", "audit", "drivers", "connections"))
-        val defaultsTable: TomlTable? = toml.getTable("defaults")
+        val defaultsTable = table(toml, "defaults", "defaults")
         val defaults = defaultsTable?.let { defaults(it) } ?: Limits.DEFAULTS
         val auditFile = section(toml, "audit", "file", "sql-gateway-audit.jsonl")
         val driversFolder = section(toml, "drivers", "folder", "drivers")
-        val table: TomlTable? = toml.getTable("connections")
+        val table = table(toml, "connections", "connections")
         val connections =
             table
                 ?.keySet()
                 ?.sorted()
                 ?.mapNotNull { name ->
-                    table.getTable(listOf(name))?.let { connection(name, it, defaults) }
+                    runCatching { table.getTable(listOf(name)) }.getOrNull()?.let { connection(name, it, defaults) }
                         ?: null.also { errors += "connections.$name: must be a table" }
                 }.orEmpty()
         if (table == null || table.isEmpty) errors += "no connections: add a [connections.<name>] table with a url"
@@ -91,13 +91,23 @@ private class Reader(
         }
     }
 
+    /** The table under [key], or null: when it is absent, and when it is something else, which is an error. */
+    private fun table(
+        parent: TomlTable,
+        key: String,
+        where: String,
+    ): TomlTable? {
+        if (!parent.contains(key)) return null
+        return runCatching { parent.getTable(key) }.getOrNull() ?: null.also { errors += "$where: must be a table" }
+    }
+
     private fun section(
         toml: TomlTable,
         name: String,
         key: String,
         default: String,
     ): Path {
-        val table = toml.getTable(name) ?: return folder.resolve(default)
+        val table = table(toml, name, name) ?: return folder.resolve(default)
         unknownKeys(table, "$name.", setOf(key))
         return folder.resolve(string(table, key, "$name.$key") ?: default)
     }
@@ -150,7 +160,10 @@ private class Reader(
         table: TomlTable,
         key: String,
     ): List<MaskingRule> {
-        val array = table.getArray("mask") ?: return emptyList()
+        if (!table.contains("mask")) return emptyList()
+        val array =
+            runCatching { table.getArray("mask") }.getOrNull()
+                ?: return emptyList<MaskingRule>().also { errors += "$key.mask: must be [[$key.mask]] tables" }
         return (0 until array.size()).mapNotNull { index ->
             val where = "$key.mask[$index]"
             val rule =
@@ -187,7 +200,7 @@ private class Reader(
         table: TomlTable,
         key: String,
     ): Map<String, String> {
-        val properties = table.getTable("properties") ?: return emptyMap()
+        val properties = table(table, "properties", "$key.properties") ?: return emptyMap()
         return properties
             .keySet()
             .associateWith { name ->

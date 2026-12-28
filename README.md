@@ -22,7 +22,7 @@ damage, and how do I know what it did?**
   connection *name*, never a URL or a user.
 - **Masking** of sensitive columns (IBAN, email, national id…) by configuration.
 - **An append-only audit log**: who asked what, when, and how many rows came back — never the data.
-- **Tested like it matters**: 293 hostile statements against the classifier, one contract suite against six engines,
+- **Tested like it matters**: over 500 statements, most of them hostile, against the classifier, one contract suite against six engines,
   and a defence test that sends writes straight past the classifier and checks that nothing changed.
 
 ## The threat model, honestly
@@ -127,7 +127,7 @@ On Windows the command is `C:\\Tools\\sql-gateway-mcp\\sql-gateway-mcp.exe`; on 
 ```json
 {
   "command": "java",
-  "args": ["--enable-native-access=ALL-UNNAMED", "-jar", "/opt/sql-gateway-mcp-1.0.1-all.jar", "--config", "/etc/sql-gateway.toml"]
+  "args": ["--enable-native-access=ALL-UNNAMED", "-jar", "/opt/sql-gateway-mcp-1.1.0-all.jar", "--config", "/etc/sql-gateway.toml"]
 }
 ```
 
@@ -159,6 +159,10 @@ properties = { sslmode = "require" } # extra driver properties
 column = "customers.email"       # [schema.]table.column, any part may be *
 with = "hash"                    # redact | hash | keep-last-N
 ```
+
+The configuration is trusted: it can name any file and load drivers, which are code. Without `--config` or
+`SQL_GATEWAY_CONFIG` the server reads `./sql-gateway.toml` from the folder it is started in, so in a client that starts
+servers inside projects you did not write, always pass `--config`.
 
 Unknown keys, a password written as a value or inside the URL, and invalid limits or masks are refused at start-up,
 all at once, each with its key. A relative SQLite path is taken from the configuration's folder. The audit log goes to
@@ -210,15 +214,21 @@ For engines not tested, the classifier applies the deny lists of every engine, a
 | `timeout_seconds` | 30 | the statement is cancelled (JDBC timeout, a watchdog, and the engine's own setting where it has one); `Timeout` |
 | `max_rows` | 200 | no more rows are read; `truncatedBy: max_rows` |
 | `max_cell_chars` | 1,000 | longer values are cut and marked `…[+N chars]` |
-| `max_response_chars` | 60,000 | rows stop before the answer exceeds it; `TooLarge` if not even one row fits |
+| `max_response_chars` | 60,000 | rows stop before the answer exceeds it; `TooLarge` if not even one row fits, or if a list of tables or a description does not |
+
+Cancelling a call from the client does not stop the statement in the database: the timeout does.
 
 ## Masking
 
 Rules match the source table and column of each result column, not only its alias. Drivers disagree on what they
 report, so the parsed select list is trusted over the driver, and doubt resolves to masking: a renamed column, an
-expression over a masked column, a subquery or a `UNION` that reads one are masked too. Masks: `redact`, `hash` (an
-HMAC with a key drawn at each start, so values can be compared within a session but not looked up), `keep-last-N`.
-Over-masking a harmless expression is possible; it is the safer failure. A view that renames a masked column needs its
+expression over a masked column, a whole row (`to_json(c)`), a subquery or a `UNION` that reads one are masked too.
+Masks: `redact`, `hash` (an HMAC with a key drawn at each start, so values can be compared within a session but not
+looked up), `keep-last-N`. `hash` and `keep-last-N` are for the column itself: anything computed from it is redacted,
+or a query could ask for the value piece by piece. When a statement reads a masked column, the engine's error message
+is withheld unless it can only name parts of the statement, because engines quote the value they could not convert.
+Over-masking a harmless expression is possible; it is the safer failure: name the columns you need instead of `*` in
+subqueries and unions, and the others come back as they are. A view that renames a masked column needs its
 own rule (`*.email` covers both). Details: [ADR 4](docs/adr/0004-masking-is-best-effort.md).
 
 ## Audit log
@@ -229,7 +239,9 @@ One JSON object per line, appended and flushed before the answer goes back:
 {"time":"2026-12-20T10:15:02Z","client":"claude-code","tool":"run_query","connection":"sales","statement":"SELECT …","parameterCount":1,"outcome":"OK","rowCount":12,"truncated":false,"elapsedMs":38,"detail":null}
 ```
 
-Refused calls are `REFUSED`, failures `FAILED` with their error type. Parameter values and result data are never
+Calls about metadata have a `target` (`schema=crm table=customers`) instead of a statement, and a statement over
+20,000 characters is cut with its real length in `statementLength`. Refused calls are `REFUSED`, failures `FAILED` with
+their error type, including calls with invalid arguments and those that break inside the server. Parameter values and result data are never
 written.
 
 ## Measured

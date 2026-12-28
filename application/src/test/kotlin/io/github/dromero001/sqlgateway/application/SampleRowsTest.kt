@@ -1,7 +1,10 @@
 package io.github.dromero001.sqlgateway.application
 
+import io.github.dromero001.sqlgateway.application.fakes.CannedResult
 import io.github.dromero001.sqlgateway.domain.GatewayError
 import io.github.dromero001.sqlgateway.domain.Outcome
+import io.github.dromero001.sqlgateway.domain.ReportedColumn
+import io.github.dromero001.sqlgateway.domain.ResultColumn
 import io.github.dromero001.sqlgateway.domain.TableSummary
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
@@ -49,5 +52,21 @@ class SampleRowsTest {
             .execute("claude", "sales", null, "nope", rows = 5)
             .shouldBeInstanceOf<Outcome.Failure>()
         fixture.database.queries.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a sample with all the rows asked for is complete, and one cut by the connection's limit is not`() {
+        fixture.database.results["SELECT * FROM \"customers\""] =
+            CannedResult(
+                listOf(ResultColumn("id", "int4")),
+                listOf(ReportedColumn("id", null, "customers", "id")),
+                List(80) { listOf("$it") },
+            )
+
+        fun sample(rows: Int) =
+            (fixture.useCases.sampleRows.execute("claude", "sales", null, "customers", rows) as Outcome.Success).value
+
+        sample(3).let { it.rows.size to it.truncated } shouldBe (3 to false)
+        sample(1_000).let { it.rows.size to it.truncated } shouldBe (50 to true)
     }
 }

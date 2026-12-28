@@ -22,6 +22,9 @@ internal abstract class Dialect(
     /** MySQL and MariaDB call their databases catalogs; the tools call them schemas. */
     open val schemasAreCatalogs: Boolean = false
 
+    /** Whether each value has its own type, whatever its column says, as in SQLite. */
+    open val typesPerValue: Boolean = false
+
     open fun quote(identifier: String): String = "\"" + identifier.replace("\"", "\"\"") + "\""
 
     open fun isSystemSchema(name: String): Boolean = name.lowercase() in setOf("information_schema")
@@ -31,6 +34,9 @@ internal abstract class Dialect(
 
     /** Driver properties that keep the connection safe; they override any from the configuration. */
     open fun properties(): Map<String, String> = emptyMap()
+
+    /** Properties the configuration may set and the dialect only defaults. */
+    open fun defaults(): Map<String, String> = emptyMap()
 
     /** Statements run first in every transaction: the engine's read-only mode and its own statement timeout. */
     open fun sessionStatements(timeoutSeconds: Int): List<String> = emptyList()

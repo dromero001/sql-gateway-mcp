@@ -13,6 +13,15 @@ data class Limits(
     companion object {
         val DEFAULTS = Limits(timeoutSeconds = 30, maxRows = 200, maxCellChars = 1_000, maxResponseChars = 60_000)
 
+        /** A day, a million rows and results of 100 MB: beyond them a number is a mistake, or overflows downstream. */
+        private val maximums =
+            mapOf(
+                "timeout_seconds" to 86_400,
+                "max_rows" to 1_000_000,
+                "max_cell_chars" to 100_000_000,
+                "max_response_chars" to 100_000_000,
+            )
+
         fun of(
             timeoutSeconds: Int,
             maxRows: Int,
@@ -27,7 +36,14 @@ data class Limits(
                     "max_response_chars" to maxResponseChars,
                 )
             val invalid = values.entries.firstOrNull { it.value <= 0 }
-            return if (invalid != null) {
+            val excessive = values.entries.firstOrNull { it.value > maximums.getValue(it.key) }
+            return if (excessive != null) {
+                Outcome.Failure(
+                    GatewayError.InvalidRequest(
+                        "${excessive.key} must be at most ${maximums.getValue(excessive.key)}, not ${excessive.value}",
+                    ),
+                )
+            } else if (invalid != null) {
                 Outcome.Failure(
                     GatewayError.InvalidRequest("${invalid.key} must be a positive number, not ${invalid.value}"),
                 )

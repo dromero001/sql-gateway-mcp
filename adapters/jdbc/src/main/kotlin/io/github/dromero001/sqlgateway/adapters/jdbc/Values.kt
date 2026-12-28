@@ -5,6 +5,7 @@ import io.github.dromero001.sqlgateway.domain.BindValue
 import io.github.dromero001.sqlgateway.domain.Outcome
 import io.github.dromero001.sqlgateway.domain.ResultColumn
 import io.github.dromero001.sqlgateway.domain.ResultTable
+import java.math.BigInteger
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.Types
@@ -57,7 +58,7 @@ internal object Values {
             }
         val builder = request.open(columns, (1..width).map { dialect.source(meta, it) })
         while (builder.acceptsMore() && rows.next()) {
-            builder.add((1..width).map { value(rows, it, types[it - 1]) })
+            builder.add((1..width).map { value(rows, it, types[it - 1], dialect.typesPerValue) })
         }
         return builder.build(elapsedMs = (System.nanoTime() - started) / NANOS_PER_MILLI)
     }
@@ -66,23 +67,34 @@ internal object Values {
         rows: ResultSet,
         column: Int,
         type: Int,
+        typesPerValue: Boolean,
     ): String? =
-        when (type) {
-            in binaryTypes -> {
-                rows.getBytes(column)?.let { bytes ->
-                    "0x" + bytes.take(MAX_BINARY_BYTES).joinToString("") { "%02x".format(it) } +
-                        if (bytes.size > MAX_BINARY_BYTES) "…[${bytes.size} bytes]" else ""
+        when {
+            type in binaryTypes -> {
+                rows.getBytes(column)?.let(::hex)
+            }
+
+            // BIT is a truth value, a string of bits (PostgreSQL) or a number of up to 64 (MySQL): the driver knows.
+            type == Types.BOOLEAN || type == Types.BIT -> {
+                when (val value = rows.getObject(column)) {
+                    is Boolean -> value.toString()
+                    is ByteArray -> BigInteger(1, value).toString()
+                    else -> rows.getString(column)
                 }
             }
 
-            Types.BOOLEAN, Types.BIT -> {
-                rows.getBoolean(column).takeUnless { rows.wasNull() }?.toString()
+            typesPerValue -> {
+                (rows.getObject(column) as? ByteArray)?.let(::hex) ?: rows.getString(column)
             }
 
             else -> {
                 rows.getString(column)
             }
         }
+
+    private fun hex(bytes: ByteArray): String =
+        "0x" + bytes.take(MAX_BINARY_BYTES).joinToString("") { "%02x".format(it) } +
+            if (bytes.size > MAX_BINARY_BYTES) "…[${bytes.size} bytes]" else ""
 
     private const val NANOS_PER_MILLI = 1_000_000L
     private const val MAX_BINARY_BYTES = 64

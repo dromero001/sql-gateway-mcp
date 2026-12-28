@@ -72,4 +72,20 @@ class JdbcGatewayTest {
             ?.javaClass
             ?.simpleName shouldBe "JDBC"
     }
+
+    @Test
+    fun `a URL cannot undo a property that keeps the connection safe`() {
+        listOf(
+            "jdbc:postgresql://localhost:1/x?preferQueryMode=simple",
+            "jdbc:postgresql://localhost:1/x?ssl=true&readonly=false",
+            "jdbc:mysql://localhost:1/x?allowMultiQueries=true",
+            "jdbc:mariadb://localhost:1/x?allowLocalInfile=true",
+            "jdbc:sqlite:x.db?open_mode=6",
+        ).forEach { url ->
+            gateway(url)
+                .schemas(name("db"))
+                .shouldBeInstanceOf<Outcome.Failure>()
+                .error.message shouldContain "sets itself"
+        }
+    }
 }

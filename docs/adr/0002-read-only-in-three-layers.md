@@ -71,3 +71,37 @@ The statement table accepts both constructs and keeps refusing every hostile sta
 `GLOB` in a data-modifying CTE, after a deny-listed function, with a second statement or a locking clause; `sample`
 as a CTE name that deletes, as a table written to, as an alias of `pg_terminate_backend`. When a JSqlParser release
 parses a construct, its bridge is no longer reached and can go.
+
+## Note, 2026-12-28: the parser and the engine must cut the text in the same place (1.1.0)
+
+A review found that layer 1 judged the statement *as JSqlParser cuts it*, and that the engine may cut it elsewhere.
+Where a string, a quoted name or a comment ends depends on the engine, and a write can hide in the difference:
+
+- Oracle's `q'{…}'`, dollar quoting, nested comments, MySQL's `#` comment and line breaks that only some readers accept
+  made the parser take the rest of the text, a `DELETE` and a `COMMIT` included, for part of a string or a comment.
+- Transact-SQL needs no semicolon between statements: `SELECT 1 DELETE FROM t COMMIT` is three statements to SQL Server
+  and was one query, with an alias called `DELETE`, to the parser. With an account that can write, that also passed
+  layer 2, which on SQL Server is only a rollback.
+
+So the text is now read first by a lexer of our own (`SqlLexer`), with the rules of the engine it is for:
+
+- What the engine's reading leaves uncertain is refused, with the reason: a backslash before a quote where a prefix or
+  a setting decides what it means, `q'…'`, `U&"…"`, `$$…$$`, nested comments, unclosed pieces, odd line breaks.
+- The parser never sees the text as sent, but a rewrite in which strings are plain strings, quoted names are `"names"`
+  and comments are spaces, so there is nothing left that it could cut in another place. The engine still runs the text
+  it was given.
+- In SQL Server, an unquoted word that starts a statement is refused wherever it is: all but a few are reserved, so
+  they cannot be names.
+- The functions called are taken from the lexer too, as names followed by a parenthesis: the parser's own traversal
+  skips some corners (a window's `PARTITION BY`, an array index, an `ORDER BY` inside an aggregate).
+
+`LexicalDisagreementTest` holds the cases, on every engine, and a random one: any text gets an answer, and what is
+rewritten reads the same the second time.
+
+The deny lists gained the functions that run SQL given as text or read files by other names (`schema_to_xml`,
+`ts_stat`, `crosstab`, `fn_trace_gettable`…) and the catalog tables that hold values of other tables (`pg_stats`).
+
+Layer 3's check looked only at what was granted to the account itself. It now reports what the account can do through
+its roles, nested ones too, and grants on some columns only; when the engine hides a role's grants, the answer is
+"unknown", never "read-only". On H2 it had never seen the grants of a plain user, and rights on whole schemas are still
+not visible there.

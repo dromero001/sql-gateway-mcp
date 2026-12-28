@@ -95,4 +95,14 @@ class ResultTableBuilderTest {
         val wrong = runCatching { ResultTableBuilder(columns, listOf(null), masker, roomy) }
         wrong.isFailure shouldBe true
     }
+
+    @Test
+    fun `the size of a response is counted as it is written, with its escapes`() {
+        val quotes = "\"".repeat(60)
+        val plain = builder(roomy.copy(maxResponseChars = 130)).apply { add(listOf("1", "x".repeat(60))) }.table()
+        plain.rows.size shouldBe 1
+
+        val escaped = builder(roomy.copy(maxResponseChars = 130)).apply { add(listOf("1", quotes)) }
+        escaped.acceptsMore() shouldBe false
+    }
 }

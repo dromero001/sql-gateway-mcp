@@ -5,6 +5,41 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-28
+
+A security release, after a functional, a code and a risk review. **Update if you use SQL Server, masking, or an
+account that can write.**
+
+### Security
+
+- The classifier could be made to read a write as part of a string, a comment or an alias, because the parser and the
+  engine do not always agree on where those end. On SQL Server, with an account that can write, `SELECT 1 DELETE FROM t
+  COMMIT` ran and stayed. Every statement is now read by the rules of its own engine first, and refused where they
+  leave room for doubt (ADR 2).
+- Masked columns could be read through `*` with new names, whole rows (`to_json(c)`), pieces of an expression and error
+  messages (ADR 4).
+- Accounts that write through a role, or only some columns, were reported as read-only.
+- A connection URL could turn off the driver settings that keep it safe; it is now refused.
+- More functions that run SQL given as text or read files, and the catalog tables that copy values, are refused.
+
+### Fixed
+
+- The Linux and macOS packages lost the execute permission of their launcher in the zip.
+- `'it\'s'` is refused with the way to write it, instead of "could not be parsed"; SQLite's `[names]` are read.
+- Foreign keys of several columns were mixed up when two of them join the same tables.
+- MySQL's `TINYINT(1)` and `BIT(n)` came back as true or false whatever their value; SQLite blobs came back as text.
+- A text parameter can be compared with a date, a uuid or any other type in PostgreSQL.
+- Every call is audited, also those with invalid arguments or that break inside; metadata calls say what they asked for.
+- Lists of tables and descriptions respect `max_response_chars`, which counts characters as they are written in JSON.
+- `sample_rows` no longer says that a complete sample is truncated.
+- A setting of the wrong shape in the TOML is an error with its name instead of an exception; limits have a maximum.
+- `--create-demo` never overwrites a file.
+
+### Changed
+
+- `hash` and `keep-last-N` apply to the column itself; an expression over it is redacted.
+- The release attaches `SHA256SUMS`; the workflows pin their actions by commit, and Gradle by its checksum.
+
 ## [1.0.1] - 2026-12-20
 
 ### Fixed
